@@ -5,9 +5,15 @@ import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.security import get_current_user
+from app.core.validation import (
+    mask_phone_number,
+    validate_invite_token,
+    validate_phone_number,
+    validate_safe_text,
+)
 from app.db.supabase import get_supabase_client
 
 router = APIRouter()
@@ -16,12 +22,27 @@ logger = logging.getLogger(__name__)
 
 class InviteRequest(BaseModel):
     display_name: str = Field(min_length=1, max_length=120)
-    phone_number: str = Field(min_length=3, max_length=40)
+    phone_number: str = Field(min_length=8, max_length=40)
     priority: int = Field(ge=1, le=2147483647)
+
+    @field_validator("display_name")
+    @classmethod
+    def clean_display_name(cls, value: str) -> str:
+        return validate_safe_text(value, "display_name", min_len=1, max_len=120)
+
+    @field_validator("phone_number")
+    @classmethod
+    def clean_phone(cls, value: str) -> str:
+        return validate_phone_number(value, min_digits=8)
 
 
 class AcceptRequest(BaseModel):
     token: str = Field(min_length=32, max_length=200)
+
+    @field_validator("token")
+    @classmethod
+    def clean_token(cls, value: str) -> str:
+        return validate_invite_token(value)
 
 
 class PriorityRequest(BaseModel):
@@ -94,7 +115,7 @@ def list_guardians(user=Depends(get_current_user)):
         profiles = db.table("profiles").select("display_name,phone_number").eq("id", row["guardian_id"]).execute().data
         row["display_name"] = profiles[0]["display_name"] if profiles else None
         phone = profiles[0].get("phone_number") if profiles else None
-        row["phone_number"] = f"••••{phone[-4:]}" if phone and len(phone) >= 4 else None
+        row["phone_number"] = mask_phone_number(phone)
     return {"items": rows}
 
 
@@ -103,6 +124,8 @@ def list_invites(user=Depends(get_current_user)):
     rows = _db(user).table("guardian_invites").select(
         "id,display_name,phone_number,priority,expires_at,accepted_by,used_at,created_at"
     ).eq("owner_id", user["sub"]).order("created_at", desc=True).execute().data
+    for row in rows or []:
+        row["phone_number"] = mask_phone_number(row.get("phone_number"))
     return {"items": rows}
 
 

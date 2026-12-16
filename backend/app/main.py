@@ -1,5 +1,7 @@
+from collections import defaultdict, deque
 import logging
 import re
+import threading
 import time
 from uuid import uuid4
 
@@ -26,7 +28,51 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     description="Emergency alert and guardian coordination MVP",
     version="1.0.0",
+    docs_url="/docs" if settings.APP_ENV == "development" else None,
+    redoc_url="/redoc" if settings.APP_ENV == "development" else None,
+    openapi_url="/openapi.json" if settings.APP_ENV == "development" else None,
 )
+
+
+class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
+    """Attach anti-OSINT security headers and rate-limit enumeration-sensitive endpoints."""
+
+    _rate_lock = threading.Lock()
+    _hits: dict[str, deque[float]] = defaultdict(deque)
+    _SENSITIVE_PREFIXES = ("/api/v1/guardians/invites", "/api/v1/guardians/accept")
+
+    async def dispatch(self, request: Request, call_next):
+        path = request.url.path
+        if settings.APP_ENV != "test" and any(path.startswith(prefix) for prefix in self._SENSITIVE_PREFIXES):
+            client_ip = request.client.host if request.client else "unknown"
+            key = f"{client_ip}:{path}"
+            now = time.monotonic()
+            with self._rate_lock:
+                bucket = self._hits[key]
+                while bucket and now - bucket[0] > 60.0:
+                    bucket.popleft()
+                if len(bucket) >= 30:
+                    return JSONResponse(
+                        status_code=429,
+                        headers={"Retry-After": "60", "X-Content-Type-Options": "nosniff"},
+                        content={
+                            "detail": "Too many requests. Please wait before retrying.",
+                            "error": {"code": "RATE_LIMITED", "message": "Too many requests. Please wait before retrying."},
+                        },
+                    )
+                bucket.append(now)
+
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(self), microphone=(self)"
+        if path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+
+app.add_middleware(SecurityAndRateLimitMiddleware)
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):

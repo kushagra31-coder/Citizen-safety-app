@@ -12,6 +12,7 @@ import {
   SafeAreaView
 } from "react-native";
 import { useAuth } from "../../src/context/AuthContext";
+import { validateEmailInput, validatePhoneInput, validateSafeText } from "../../src/utils/validation";
 
 export default function SignInScreen() {
   const { signIn, signUp, loginAsDemo } = useAuth();
@@ -27,43 +28,69 @@ export default function SignInScreen() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
-  const validateForm = (): boolean => {
+  const validateForm = (): { email: string; displayName: string; phoneNumber: string } | null => {
     setErrorMessage(null);
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
-      setErrorMessage("Email address is required.");
-      return false;
-    }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(trimmedEmail)) {
-      setErrorMessage("Please enter a valid email address.");
-      return false;
+    const emailCheck = validateEmailInput(email);
+    if (!emailCheck.valid) {
+      setErrorMessage(emailCheck.error || "Please enter a valid email address.");
+      return null;
     }
 
     if (!password) {
       setErrorMessage("Password is required.");
-      return false;
+      return null;
     }
 
-    if (password.length < 6) {
-      setErrorMessage("Password must be at least 6 characters long.");
-      return false;
+    if (password.length < (isSignUp ? 8 : 6)) {
+      setErrorMessage(
+        isSignUp
+          ? "Password must be at least 8 characters with letters and numbers."
+          : "Password must be at least 6 characters long."
+      );
+      return null;
     }
 
     if (isSignUp) {
+      if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+        setErrorMessage("Password must include at least one letter and one number.");
+        return null;
+      }
+
+      const nameCheck = validateSafeText(displayName, "Full Name", { minLen: 2, maxLen: 80 });
+      if (!nameCheck.valid) {
+        setErrorMessage(nameCheck.error || "Enter a valid full name.");
+        return null;
+      }
+
+      const phoneCheck = validatePhoneInput(phoneNumber);
+      if (!phoneCheck.valid) {
+        setErrorMessage(phoneCheck.error || "Enter a valid 10-digit mobile number or +country code.");
+        return null;
+      }
+
       if (password !== confirmPassword) {
         setErrorMessage("Passwords do not match.");
-        return false;
+        return null;
       }
+
+      return {
+        email: emailCheck.normalized,
+        displayName: nameCheck.normalized,
+        phoneNumber: phoneCheck.normalized,
+      };
     }
 
-    return true;
+    return {
+      email: emailCheck.normalized,
+      displayName: displayName.trim(),
+      phoneNumber: phoneNumber.trim(),
+    };
   };
 
   const handleSubmit = async () => {
-    if (!validateForm()) return;
+    const validated = validateForm();
+    if (!validated) return;
 
     setLoading(true);
     setErrorMessage(null);
@@ -71,7 +98,7 @@ export default function SignInScreen() {
 
     try {
       if (isSignUp) {
-        const res = await signUp(email, password, displayName, phoneNumber);
+        const res = await signUp(validated.email, password, validated.displayName, validated.phoneNumber);
         if (res.error) {
           if (res.error.toLowerCase().includes("fetch") || res.error.toLowerCase().includes("network")) {
             setErrorMessage("Cloud Supabase is not connected. Tap 'Continue as Demo User' below to test all features locally.");
@@ -83,7 +110,7 @@ export default function SignInScreen() {
           setIsSignUp(false);
         }
       } else {
-        const res = await signIn(email, password);
+        const res = await signIn(validated.email, password);
         if (res.error) {
           if (res.error.toLowerCase().includes("fetch") || res.error.toLowerCase().includes("network")) {
             setErrorMessage("Cloud Supabase is not connected. Tap 'Continue as Demo User' below to test all features locally.");
@@ -242,7 +269,7 @@ export default function SignInScreen() {
 
             <TouchableOpacity
               style={styles.demoButton}
-              onPress={() => loginAsDemo(displayName || "Akaza", email || "chouhanaditya169@gmail.com")}
+              onPress={() => loginAsDemo(displayName.trim() || "Demo Citizen", email.trim() || "demo@citizensafety.local")}
               activeOpacity={0.8}
             >
               <Text style={styles.demoButtonText}>⚡ Continue as Demo User (Bypass Cloud Auth)</Text>

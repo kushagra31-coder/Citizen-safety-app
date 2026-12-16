@@ -3,6 +3,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.validation import validate_phone_number, validate_safe_text
+
 
 class ProfileUpdateRequest(BaseModel):
     display_name: str = Field(..., min_length=1, max_length=120)
@@ -11,10 +13,7 @@ class ProfileUpdateRequest(BaseModel):
     @field_validator("display_name")
     @classmethod
     def strip_display_name(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("display_name cannot be blank")
-        return cleaned
+        return validate_safe_text(value, "display_name", min_len=1, max_len=120)
 
     @field_validator("phone_number")
     @classmethod
@@ -22,7 +21,9 @@ class ProfileUpdateRequest(BaseModel):
         if value is None:
             return None
         cleaned = value.strip()
-        return cleaned or None
+        if not cleaned:
+            return None
+        return validate_phone_number(cleaned)
 
 
 class ProfileResponse(BaseModel):

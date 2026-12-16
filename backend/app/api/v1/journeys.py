@@ -4,9 +4,10 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from app.core.security import get_current_user
+from app.core.validation import validate_safe_text
 from app.db.supabase import get_supabase_client
 
 router = APIRouter()
@@ -21,6 +22,11 @@ class JourneyCreate(BaseModel):
     destination_lat: float | None = Field(default=None, ge=-90, le=90)
     destination_lon: float | None = Field(default=None, ge=-180, le=180)
     guardian_ids: list[UUID] | None = None
+
+    @field_validator("destination_label")
+    @classmethod
+    def clean_destination(cls, value: str) -> str:
+        return validate_safe_text(value, "destination_label", min_len=1, max_len=160)
 
 
 def _db(user):

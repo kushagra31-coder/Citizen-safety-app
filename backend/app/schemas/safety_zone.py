@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.validation import validate_safe_text
+
 ZoneKind = Literal["hazard", "crowd_zone"]
 ReportType = Literal[
     "DARK_STREET",
@@ -32,15 +34,12 @@ class SafetyZoneCreateRequest(BaseModel):
     @field_validator("title")
     @classmethod
     def clean_title(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("title cannot be blank")
-        return cleaned
+        return validate_safe_text(value, "title", min_len=1, max_len=160)
 
     @field_validator("description")
     @classmethod
     def clean_description(cls, value: str) -> str:
-        return value.strip()
+        return validate_safe_text(value, "description", min_len=0, max_len=500, allow_empty=True)
 
 
 class SafetyZoneResponse(BaseModel):

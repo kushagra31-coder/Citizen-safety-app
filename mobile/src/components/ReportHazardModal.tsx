@@ -9,6 +9,7 @@ import {
   Alert
 } from "react-native";
 import { safetyRadarService, SafetyHazardReport } from "../services/safety-radar";
+import { validateSafeText } from "../utils/validation";
 
 interface ReportHazardModalProps {
   visible: boolean;
@@ -39,13 +40,28 @@ export const ReportHazardModal: React.FC<ReportHazardModalProps> = ({
 
   const handleSubmit = async () => {
     const activeMeta = hazardTypes.find((t) => t.type === selectedType);
-    const reportTitle = title.trim() || activeMeta?.label || "Safety Observation";
-    const reportDesc = description.trim() || `Reported at coordinates: ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`;
+    const titleCheck = validateSafeText(title || activeMeta?.label || "Safety Observation", "Title", {
+      minLen: 2,
+      maxLen: 120,
+    });
+    if (!titleCheck.valid) {
+      Alert.alert("Invalid Title", titleCheck.error || "Enter a valid observation title.");
+      return;
+    }
+    const descCheck = validateSafeText(
+      description || `Reported at coordinates: ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`,
+      "Description",
+      { minLen: 2, maxLen: 400 }
+    );
+    if (!descCheck.valid) {
+      Alert.alert("Invalid Description", descCheck.error || "Enter a valid observation description.");
+      return;
+    }
 
     const newHazard = await safetyRadarService.addCommunityHazard({
       type: selectedType,
-      title: reportTitle,
-      description: reportDesc,
+      title: titleCheck.normalized,
+      description: descCheck.normalized,
       latitude: latitude || 28.6139,
       longitude: longitude || 77.2090,
       severity: activeMeta?.severity || "MEDIUM"

@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Linking, Platform, Share } from "react-native";
 import { TrailPoint, calculateTrailDistanceKm } from "./location-trail";
+import { validatePhoneInput, validateSafeText } from "../utils/validation";
 
 export interface EmergencyContact {
   id: string;
@@ -241,20 +242,29 @@ class EmergencyContactsService {
     relation?: string;
     isSelf?: boolean;
   }): Promise<EmergencyContact[]> {
-    const normalizedPhone = normalizePhoneNumber(input.phone);
-    if (!input.name.trim()) {
-      throw new Error("Contact name is required.");
+    const nameCheck = validateSafeText(input.name, "Contact name", { minLen: 1, maxLen: 80 });
+    if (!nameCheck.valid) {
+      throw new Error(nameCheck.error || "Contact name is required.");
     }
-    if (normalizedPhone.replace(/\D/g, "").length < 7) {
-      throw new Error("Please enter a valid phone number with at least 7 digits.");
+    const relationCheck = validateSafeText(input.relation || "Emergency Contact", "Relation", {
+      minLen: 1,
+      maxLen: 40,
+    });
+    if (!relationCheck.valid) {
+      throw new Error(relationCheck.error || "Relation is invalid.");
     }
+    const phoneCheck = validatePhoneInput(input.phone);
+    if (!phoneCheck.valid) {
+      throw new Error(phoneCheck.error || "Please enter a valid 10-digit mobile number.");
+    }
+    const normalizedPhone = phoneCheck.normalized;
 
     const current = await this.getContacts();
     const newContact: EmergencyContact = {
       id: `contact-${Date.now()}`,
-      name: input.name.trim(),
+      name: nameCheck.normalized,
       phone: normalizedPhone,
-      relation: input.relation?.trim() || "Emergency Contact",
+      relation: relationCheck.normalized,
       isSelf: !!input.isSelf,
       status: "Consented",
     };
@@ -270,15 +280,35 @@ class EmergencyContactsService {
     const current = await this.getContacts();
     const updated = current.map((c) => {
       if (c.id !== id) return c;
-      const nextPhone = patch.phone !== undefined ? normalizePhoneNumber(patch.phone) : c.phone;
-      if (nextPhone.replace(/\D/g, "").length < 7) {
-        throw new Error("Please enter a valid phone number with at least 7 digits.");
+      let nextPhone = c.phone;
+      if (patch.phone !== undefined) {
+        const phoneCheck = validatePhoneInput(patch.phone);
+        if (!phoneCheck.valid) {
+          throw new Error(phoneCheck.error || "Please enter a valid 10-digit mobile number.");
+        }
+        nextPhone = phoneCheck.normalized;
+      }
+      let nextName = c.name;
+      if (patch.name !== undefined) {
+        const nameCheck = validateSafeText(patch.name, "Contact name", { minLen: 1, maxLen: 80 });
+        if (!nameCheck.valid) {
+          throw new Error(nameCheck.error || "Contact name is invalid.");
+        }
+        nextName = nameCheck.normalized;
+      }
+      let nextRelation = c.relation;
+      if (patch.relation !== undefined) {
+        const relCheck = validateSafeText(patch.relation, "Relation", { minLen: 1, maxLen: 40 });
+        if (!relCheck.valid) {
+          throw new Error(relCheck.error || "Relation is invalid.");
+        }
+        nextRelation = relCheck.normalized;
       }
       return {
         ...c,
-        name: patch.name !== undefined ? patch.name.trim() || c.name : c.name,
+        name: nextName,
         phone: nextPhone,
-        relation: patch.relation !== undefined ? patch.relation.trim() || c.relation : c.relation,
+        relation: nextRelation,
         isSelf: patch.isSelf !== undefined ? patch.isSelf : c.isSelf,
       };
     });

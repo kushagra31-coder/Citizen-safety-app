@@ -1,7 +1,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
+
+from app.core.validation import validate_safe_text
 
 
 class LocationPayload(BaseModel):
@@ -54,6 +56,14 @@ class IncidentDetailResponse(IncidentResponse):
 
 class AcknowledgeIncidentRequest(BaseModel):
     note: str | None = Field(None, max_length=280)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = validate_safe_text(value, "note", min_len=0, max_len=280, allow_empty=True)
+        return cleaned or None
 
 class ErrorDetail(BaseModel):
     code: str

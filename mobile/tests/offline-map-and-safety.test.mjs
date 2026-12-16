@@ -664,3 +664,33 @@ describe("Push Notification Device Token Registration", () => {
   });
 });
 
+// 20. Strict Input Validation & Anti-Injection Guards
+describe("Strict Email, Phone & Anti-Injection Validation", () => {
+  const sqliRe = /(?:;\s*--|;\s*(?:drop|delete|insert|update|alter|union|select)\b|['"]\s*(?:or|and)\s+['"0-9]+\s*=\s*['"0-9]+|<\s*script)/i;
+  const emailRe = /^(?!.*\.\.)[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,24}$/;
+
+  function validateMobilePhone(raw) {
+    if (!raw || sqliRe.test(raw) || !/^[+0-9()\s-]+$/.test(raw.trim())) return null;
+    const digits = raw.replace(/\D/g, "");
+    if (digits.length < 10 || digits.length > 15) return null;
+    if (/^(0+|1+|1234567890)$/.test(digits.slice(-10))) return null;
+    return raw.trim().startsWith("+") ? `+${digits}` : digits.length === 10 ? `+91${digits}` : `+${digits}`;
+  }
+
+  it("rejects malformed emails, SQLi, and XSS inputs", () => {
+    assert.equal(emailRe.test("citizen.safety@gmail.com"), true);
+    assert.equal(emailRe.test("bad..email@gmail.com"), false);
+    assert.equal(emailRe.test("admin' OR '1'='1@evil.com"), false);
+    assert.equal(sqliRe.test("Alice'; DROP TABLE users;--"), true);
+    assert.equal(sqliRe.test("<script>alert(1)</script>"), true);
+  });
+
+  it("normalizes valid 10-digit Indian numbers and blocks invalid phones", () => {
+    assert.equal(validateMobilePhone("9876543210"), "+919876543210");
+    assert.equal(validateMobilePhone("12345"), null);
+    assert.equal(validateMobilePhone("0000000000"), null);
+    assert.equal(validateMobilePhone("9876543210; DROP TABLE users;--"), null);
+  });
+});
+
+
