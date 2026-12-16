@@ -2,12 +2,17 @@ import React, { useMemo, useEffect, useState } from "react";
 import { View, StyleSheet, Text, TouchableOpacity } from "react-native";
 import { getEffectiveMapConfig, offlineMapManager } from "../services/offline-map-manager";
 import { TrailPoint, calculateTrailDistanceKm } from "../services/location-trail";
+import type { SafetyHazardReport } from "../services/safety-radar";
 
 export interface SafetyMapProps {
   latitude?: number | null;
   longitude?: number | null;
   accuracy?: number;
   locationTrail?: TrailPoint[];
+  routeCoordinates?: Array<{ latitude: number; longitude: number }>;
+  routeColor?: string;
+  destination?: { latitude: number; longitude: number; label?: string } | null;
+  safetyZones?: SafetyHazardReport[];
   isSosActive?: boolean;
   height?: number;
   onOpenMapManager?: () => void;
@@ -23,6 +28,9 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
   longitude,
   accuracy = 12,
   locationTrail = [],
+  routeCoordinates = [],
+  destination = null,
+  safetyZones = [],
   isSosActive = false,
   height = 280,
   onOpenMapManager,
@@ -74,6 +82,9 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
         </View>
         <Text style={styles.webOfflineNotice}>
           🧭 Travelled Trace: {locationTrail.length} pts • {trailDistanceKm.toFixed(2)} km
+          {routeCoordinates.length >= 2 ? ` • Route: ${routeCoordinates.length} pts` : ""}
+          {safetyZones.length > 0 ? ` • Zones: ${safetyZones.length}` : ""}
+          {destination ? ` • Dest: ${destination.label || `${destination.latitude.toFixed(3)}, ${destination.longitude.toFixed(3)}`}` : ""}
         </Text>
 
         {onSendLocation && (

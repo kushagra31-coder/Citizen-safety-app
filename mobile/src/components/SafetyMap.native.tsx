@@ -2,6 +2,7 @@ import React, { useRef, useMemo, useEffect, useState } from "react";
 import { View, StyleSheet, Platform, Text, TouchableOpacity } from "react-native";
 import { getEffectiveMapConfig, offlineMapManager } from "../services/offline-map-manager";
 import { TrailPoint, calculateTrailDistanceKm } from "../services/location-trail";
+import type { SafetyHazardReport } from "../services/safety-radar";
 
 import {
   Map,
@@ -17,6 +18,10 @@ interface SafetyMapProps {
   longitude?: number | null;
   accuracy?: number;
   locationTrail?: TrailPoint[];
+  routeCoordinates?: Array<{ latitude: number; longitude: number }>;
+  routeColor?: string;
+  destination?: { latitude: number; longitude: number; label?: string } | null;
+  safetyZones?: SafetyHazardReport[];
   isSosActive?: boolean;
   height?: number;
   onOpenMapManager?: () => void;
@@ -28,6 +33,10 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
   longitude,
   accuracy = 12,
   locationTrail = [],
+  routeCoordinates = [],
+  routeColor = "#10b981",
+  destination = null,
+  safetyZones = [],
   isSosActive = false,
   height = 280,
   onOpenMapManager,
@@ -48,9 +57,20 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
     return [77.209, 28.6139]; // default initial center while acquiring GPS
   }, [latitude, longitude, hasCoords]);
 
-  // Smoothly center camera once real GPS lock arrives without locking user pan/zoom
+  // Smoothly center camera once real GPS lock arrives or destination changes
   useEffect(() => {
-    if (hasCoords && !hasCenteredOnGpsRef.current && Platform.OS !== "web") {
+    if (Platform.OS === "web") return;
+    if (destination && typeof destination.latitude === "number" && typeof destination.longitude === "number") {
+      const midLng = hasCoords ? (userLngLat[0] + destination.longitude) / 2 : destination.longitude;
+      const midLat = hasCoords ? (userLngLat[1] + destination.latitude) / 2 : destination.latitude;
+      cameraRef.current?.easeTo({
+        center: [midLng, midLat],
+        zoom: 13,
+        duration: 500,
+      });
+      return;
+    }
+    if (hasCoords && !hasCenteredOnGpsRef.current) {
       hasCenteredOnGpsRef.current = true;
       cameraRef.current?.easeTo({
         center: [longitude as number, latitude as number],
@@ -58,7 +78,7 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
         duration: 500,
       });
     }
-  }, [hasCoords, latitude, longitude]);
+  }, [hasCoords, latitude, longitude, destination, userLngLat]);
 
   const handleRecenter = () => {
     if (Platform.OS !== "web") {
@@ -117,6 +137,28 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
     };
   }, [trailCoords, userLngLat, isSosActive]);
 
+  const routeGeoJSON = useMemo(() => {
+    const coords =
+      routeCoordinates.length >= 2
+        ? routeCoordinates.map((p) => [p.longitude, p.latitude] as [number, number])
+        : [userLngLat, userLngLat];
+    return {
+      type: "FeatureCollection" as const,
+      features: [
+        {
+          type: "Feature" as const,
+          geometry: {
+            type: "LineString" as const,
+            coordinates: coords,
+          },
+          properties: {
+            color: routeColor,
+          },
+        },
+      ],
+    };
+  }, [routeCoordinates, routeColor, userLngLat]);
+
   const trailDistanceKm = useMemo(() => calculateTrailDistanceKm(locationTrail), [locationTrail]);
   const startCoord = trailCoords.length >= 2 ? trailCoords[0] : null;
 
@@ -174,6 +216,24 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
           }}
         />
 
+        {/* Planned Safe/Fast Route Polyline */}
+        {routeCoordinates.length >= 2 && (
+          <GeoJSONSource id="planned-route-source" data={routeGeoJSON}>
+            <Layer
+              id="planned-route-layer"
+              type="line"
+              style={{
+                lineColor: ["get", "color"],
+                lineWidth: 4,
+                lineOpacity: 0.85,
+                lineDasharray: [2, 1.5],
+                lineCap: "round",
+                lineJoin: "round",
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
         {/* Travelled Location Trace Polyline */}
         {trailCoords.length >= 2 && (
           <GeoJSONSource id="travelled-trace-source" data={trailGeoJSON}>
@@ -200,6 +260,24 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
           </Marker>
         )}
 
+        {/* Community Safety Zones & Hazards */}
+        {safetyZones.slice(0, 15).map((zone) => (
+          <Marker key={`zone-${zone.id}`} id={`zone-${zone.id}`} lngLat={[zone.longitude, zone.latitude]}>
+            <View style={[styles.zonePin, zone.severity === "SAFE" ? styles.zonePinSafe : styles.zonePinRisk]}>
+              <Text style={styles.zonePinText}>{zone.severity === "SAFE" ? "🛡️" : "🚨"}</Text>
+            </View>
+          </Marker>
+        ))}
+
+        {/* Route Destination Marker */}
+        {destination && (
+          <Marker id="route-dest-pin" lngLat={[destination.longitude, destination.latitude]}>
+            <View style={styles.destPin}>
+              <Text style={styles.destPinText}>D</Text>
+            </View>
+          </Marker>
+        )}
+
         {/* Live User Pulsing Location Marker */}
         {hasCoords && (
           <Marker id="user-location-pulse" lngLat={userLngLat}>
@@ -222,6 +300,12 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
           </Text>
         </TouchableOpacity>
       </View>
+
+      {!hasCoords && (
+        <View style={styles.gpsAcquiringPill}>
+          <Text style={styles.gpsAcquiringText}>📡 Acquiring device GPS lock...</Text>
+        </View>
+      )}
 
       {/* Bottom Left Travelled Trace Pill + Recenter / Send Controls */}
       <View style={styles.bottomLeftOverlay}>
@@ -285,6 +369,54 @@ const styles = StyleSheet.create({
     color: "#ffffff",
     fontSize: 10,
     fontWeight: "900",
+  },
+  destPin: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: "#be185d",
+    borderWidth: 2,
+    borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  destPinText: {
+    color: "#ffffff",
+    fontSize: 11,
+    fontWeight: "900",
+  },
+  zonePin: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 1.5,
+    borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  zonePinSafe: {
+    backgroundColor: "#065f46",
+  },
+  zonePinRisk: {
+    backgroundColor: "#991b1b",
+  },
+  zonePinText: {
+    fontSize: 11,
+  },
+  gpsAcquiringPill: {
+    position: "absolute",
+    top: 10,
+    right: 46,
+    backgroundColor: "rgba(120, 53, 15, 0.92)",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    zIndex: 10,
+  },
+  gpsAcquiringText: {
+    color: "#fde68a",
+    fontSize: 10,
+    fontWeight: "800",
   },
   pulsePin: {
     width: 26,

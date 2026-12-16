@@ -19,6 +19,9 @@ GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 class AlertProvider(Protocol):
     def deliver(self, delivery_id: UUID, incident_id: UUID, guardian_id: UUID) -> str: ...
+    def send_custom_push(
+        self, guardian_id: str, title: str, body: str, data: dict[str, str] | None = None
+    ) -> int: ...
 
 
 class MockAlertProvider:
@@ -26,6 +29,11 @@ class MockAlertProvider:
 
     def deliver(self, delivery_id: UUID, incident_id: UUID, guardian_id: UUID) -> str:
         return f"mock:{delivery_id}"
+
+    def send_custom_push(
+        self, guardian_id: str, title: str, body: str, data: dict[str, str] | None = None
+    ) -> int:
+        return 1
 
 
 def _load_service_account(
@@ -228,6 +236,54 @@ class FcmAlertProvider:
         if not accepted_refs:
             raise RuntimeError("FCM_DELIVERY_FAILED")
         return accepted_refs[0]
+
+    def send_custom_push(
+        self, guardian_id: str, title: str, body: str, data: dict[str, str] | None = None
+    ) -> int:
+        """Send an informational notification (e.g. Safe Journey update) to a linked guardian's active devices."""
+        token_result = self._db.rpc(
+            "get_guardian_push_tokens",
+            {"p_owner_id": self._owner_id, "p_guardian_id": str(guardian_id)},
+        ).execute()
+        devices = token_result.data or []
+        if not devices:
+            return 0
+
+        access_token = self._get_access_token()
+        url = f"https://fcm.googleapis.com/v1/projects/{self._project_id}/messages:send"
+        sent = 0
+
+        def _dispatch(client: httpx.Client) -> None:
+            nonlocal sent
+            for dev in devices:
+                fcm_token = dev.get("fcm_token")
+                if not fcm_token:
+                    continue
+                resp = client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {access_token}", "Content-Type": "application/json"},
+                    json={
+                        "message": {
+                            "token": fcm_token,
+                            "notification": {"title": title, "body": body},
+                            "data": data or {},
+                            "android": {
+                                "priority": "HIGH",
+                                "notification": {"channel_id": "sos_alerts", "sound": "default"},
+                            },
+                        }
+                    },
+                    timeout=10.0,
+                )
+                if 200 <= resp.status_code < 300:
+                    sent += 1
+
+        if self._http_client is not None:
+            _dispatch(self._http_client)
+        else:
+            with httpx.Client() as client:
+                _dispatch(client)
+        return sent
 
 
 def get_alert_provider(db: Any = None, owner_id: str | None = None) -> AlertProvider:

@@ -228,17 +228,45 @@ export async function acceptGuardianInviteAPI(token: string): Promise<{ ok: bool
   }
 }
 
-export async function createJourneyAPI(destination: string, etaMinutes: number) {
+export async function createJourneyAPI(
+  destination: string,
+  etaMinutes: number,
+  options?: {
+    destination_lat?: number;
+    destination_lon?: number;
+    guardian_ids?: string[];
+    client_event_id?: string;
+  }
+) {
   try {
     const authHeader = await getAuthHeader();
-    const eta_at = new Date(Date.now() + etaMinutes * 60000).toISOString();
+    if (!authHeader.Authorization) return null;
+    const eta_at = new Date(Date.now() + Math.max(1, etaMinutes) * 60000).toISOString();
+    const body: Record<string, any> = {
+      destination_label: destination,
+      eta_at,
+    };
+    if (typeof options?.destination_lat === "number" && typeof options?.destination_lon === "number") {
+      body.destination_lat = options.destination_lat;
+      body.destination_lon = options.destination_lon;
+    }
+    if (Array.isArray(options?.guardian_ids) && options.guardian_ids.length > 0) {
+      body.guardian_ids = options.guardian_ids;
+    }
+    if (options?.client_event_id) {
+      body.client_event_id = options.client_event_id;
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...authHeader,
+    };
+    if (options?.client_event_id) {
+      headers["Idempotency-Key"] = options.client_event_id;
+    }
     const res = await fetchWithTimeout(`${API_BASE_URL}/journeys`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...authHeader
-      },
-      body: JSON.stringify({ destination_label: destination, eta_at: eta_at })
+      headers,
+      body: JSON.stringify(body),
     });
     if (!res.ok) return null;
     return await res.json();
@@ -250,14 +278,84 @@ export async function createJourneyAPI(destination: string, etaMinutes: number) 
 export async function fetchJourneysAPI() {
   try {
     const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) return [];
     const res = await fetchWithTimeout(`${API_BASE_URL}/journeys`, {
-      headers: { ...authHeader }
+      headers: { ...authHeader },
     });
-    if (!res.ok) return [];
-    return await res.json();
+    if (!res.ok) {
+      throw new Error(`Backend returned ${res.status}`);
+    }
+    const data = await res.json();
+    return Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
   } catch (err) {
     console.warn("[API] fetchJourneysAPI request failed:", err);
+    throw err;
+  }
+}
+
+export interface SafetyZonePayload {
+  zone_kind?: "hazard" | "crowd_zone";
+  report_type: "DARK_STREET" | "HARASSMENT" | "POLICE_BOOTH" | "SAFE_HAVEN" | "SUSPICIOUS_ACTIVITY" | "CROWD_ZONE";
+  title: string;
+  description?: string;
+  latitude: number;
+  longitude: number;
+  radius_meters?: number;
+  severity: "LOW" | "MEDIUM" | "HIGH" | "SAFE";
+  safety_score?: number;
+  density_level?: "HIGH" | "MODERATE" | "LOW_DESERTED";
+}
+
+export async function fetchSafetyZonesAPI(lat?: number, lon?: number, radiusM: number = 5000): Promise<any[]> {
+  try {
+    const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) return [];
+    const query =
+      typeof lat === "number" && typeof lon === "number"
+        ? `?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}&radius_m=${encodeURIComponent(String(radiusM))}`
+        : "";
+    const res = await fetchWithTimeout(`${API_BASE_URL}/safety-zones${query}`, {
+      headers: { ...authHeader },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return Array.isArray(data?.items) ? data.items : [];
+  } catch {
     return [];
+  }
+}
+
+export async function createSafetyZoneAPI(payload: SafetyZonePayload): Promise<any | null> {
+  try {
+    const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) return null;
+    const res = await fetchWithTimeout(`${API_BASE_URL}/safety-zones`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeader,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function verifySafetyZoneAPI(zoneId: string): Promise<any | null> {
+  try {
+    const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) return null;
+    const res = await fetchWithTimeout(`${API_BASE_URL}/safety-zones/${zoneId}/verify`, {
+      method: "POST",
+      headers: { ...authHeader },
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
   }
 }
 

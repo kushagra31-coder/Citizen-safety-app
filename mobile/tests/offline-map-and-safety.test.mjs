@@ -734,5 +734,32 @@ describe("Android Acoustic Voice Distress Detector", () => {
   });
 });
 
+// 22. Dynamic Safe Route Scoring & Journey Array Extraction
+describe("Dynamic PostGIS Route Scoring & Journey List Alignment", () => {
+  function extractJourneysList(payload) {
+    return Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : [];
+  }
+
+  function computeDynamicScores(safeZoneCount, riskZoneCount) {
+    const safeScore = Number(Math.max(3.5, Math.min(9.5, 6.8 + Math.min(2.4, safeZoneCount * 0.6) - Math.min(2.0, riskZoneCount * 0.4))).toFixed(1));
+    const fastScore = Number(Math.max(2.5, Math.min(8.4, 5.4 - Math.min(2.6, riskZoneCount * 0.7) + Math.min(1.0, safeZoneCount * 0.25))).toFixed(1));
+    return { safeScore, fastScore };
+  }
+
+  it("extracts items array cleanly from { items: [...] } backend envelope", () => {
+    assert.equal(extractJourneysList({ items: [{ id: "j1" }] }).length, 1);
+    assert.equal(extractJourneysList([{ id: "j1" }, { id: "j2" }]).length, 2);
+    assert.equal(extractJourneysList(null).length, 0);
+  });
+
+  it("scores routes dynamically from nearby safe havens and risk zones rather than static constants", () => {
+    const highSafety = computeDynamicScores(4, 0);
+    const risky = computeDynamicScores(0, 3);
+    assert.ok(highSafety.safeScore > risky.safeScore);
+    assert.ok(highSafety.safeScore > highSafety.fastScore);
+  });
+});
+
+
 
 

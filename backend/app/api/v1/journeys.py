@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, BaseModel, Field, field_validator
 from app.core.security import get_current_user
 from app.core.validation import validate_safe_text
 from app.db.supabase import get_supabase_client
+from app.services.alert_provider import get_alert_provider
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -77,7 +78,27 @@ def create_journey(body: JourneyCreate, response: Response, user=Depends(get_cur
         raise HTTPException(500, "Journey could not be created.") from None
     if not rows:
         raise HTTPException(500, "Journey could not be created.")
-    return rows[0]
+    created = rows[0]
+
+    notified_guardians = 0
+    if selected:
+        try:
+            provider = get_alert_provider(db=db, owner_id=user["sub"])
+            eta_str = body.eta_at.strftime("%H:%M UTC")
+            for gid in selected:
+                try:
+                    notified_guardians += provider.send_custom_push(
+                        gid,
+                        "🚗 Safe Journey Started",
+                        f"Started a tracked trip to {payload['destination_label']} (ETA {eta_str}).",
+                        {"type": "journey_started", "journey_id": str(created["id"])},
+                    )
+                except Exception:  # noqa: BLE001 - best-effort notification per guardian
+                    continue
+        except Exception as exc:  # noqa: BLE001 - notifications must not block journey creation
+            logger.warning("journey_start_push_skipped journey_id=%s error_type=%s", created.get("id"), type(exc).__name__)
+
+    return {**created, "notified_guardian_devices": notified_guardians}
 
 
 @router.get("")
@@ -119,7 +140,24 @@ def transition(journey_id, target, user):
 
 @router.post("/{journey_id}/complete")
 def complete_journey(journey_id: str, user=Depends(get_current_user)):
-    return transition(journey_id, "completed", user)
+    updated = transition(journey_id, "completed", user)
+    try:
+        guardian_ids = updated.get("guardian_ids") or []
+        if guardian_ids:
+            provider = get_alert_provider(db=_db(user), owner_id=user["sub"])
+            for gid in guardian_ids:
+                try:
+                    provider.send_custom_push(
+                        str(gid),
+                        "✅ Safe Check-in Confirmed",
+                        f"Arrived safely at {updated.get('destination_label', 'destination')}.",
+                        {"type": "journey_completed", "journey_id": str(journey_id)},
+                    )
+                except Exception:  # noqa: BLE001
+                    continue
+    except Exception:  # noqa: BLE001
+        pass
+    return updated
 
 
 @router.post("/{journey_id}/cancel")
