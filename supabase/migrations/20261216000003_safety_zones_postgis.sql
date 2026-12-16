@@ -1,5 +1,6 @@
 -- Community safety zones, hazards, and safe havens backed by PostGIS geography + GiST index.
 
+CREATE SCHEMA IF NOT EXISTS extensions;
 CREATE EXTENSION IF NOT EXISTS postgis;
 
 CREATE TABLE IF NOT EXISTS public.safety_zones (
@@ -33,6 +34,7 @@ CREATE INDEX IF NOT EXISTS idx_safety_zones_kind_severity
 CREATE OR REPLACE FUNCTION public.sync_safety_zone_geography()
 RETURNS TRIGGER
 LANGUAGE plpgsql
+SET search_path = public, extensions, pg_temp
 AS $$
 BEGIN
     NEW.location := ST_SetSRID(ST_MakePoint(NEW.longitude, NEW.latitude), 4326)::geography;
@@ -118,7 +120,7 @@ RETURNS TABLE (
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = public, extensions, pg_temp
 AS $$
 DECLARE
     v_origin GEOGRAPHY;
@@ -170,7 +172,7 @@ CREATE OR REPLACE FUNCTION public.verify_safety_zone(
 RETURNS SETOF public.safety_zones
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = public, extensions, pg_temp
 AS $$
 DECLARE
     v_inserted BOOLEAN := false;
