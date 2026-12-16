@@ -18,8 +18,11 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str
     
-    # Mock Alert settings
-    ALERT_PROVIDER: Literal["mock"] = "mock"
+    # Alert provider settings ("mock" for local/test, "fcm" for Firebase Cloud Messaging v1)
+    ALERT_PROVIDER: Literal["mock", "fcm"] = "mock"
+    FCM_PROJECT_ID: str | None = None
+    FCM_SERVICE_ACCOUNT_JSON: str | None = None
+    FCM_SERVICE_ACCOUNT_FILE: str | None = None
     LOCATION_RETENTION_HOURS: int = 48
     APP_ENV: str = "development"
     CORS_ORIGINS: list[str] | None = None

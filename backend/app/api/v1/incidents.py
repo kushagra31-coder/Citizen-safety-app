@@ -17,8 +17,8 @@ from app.schemas.incident import (
     LocationRecordResponse,
 )
 from app.services.alert_provider import (
-    MockAlertProvider,
     deliver_queued_incident_alerts,
+    get_alert_provider,
 )
 
 router = APIRouter()
@@ -121,7 +121,8 @@ def create_incident(
     # Alert queueing is isolated from incident persistence and safely repeatable.
     try:
         db.rpc("queue_incident_alerts", {"p_incident_id": incident["id"], "p_owner_id": user_id}).execute()
-        deliver_queued_incident_alerts(db, incident["id"], user_id, MockAlertProvider())
+        provider = get_alert_provider(db=db, owner_id=user_id)
+        deliver_queued_incident_alerts(db, incident["id"], user_id, provider)
     except Exception as exc:  # noqa: BLE001 - alert queue must not fail incident persistence.
         logger.error("alert queue failed incident_id=%s error_type=%s", incident["id"], type(exc).__name__)
 

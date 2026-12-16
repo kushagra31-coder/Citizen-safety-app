@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.api.v1.devices import router as devices_router
 from app.api.v1.guardians import router as guardians_router
 from app.api.v1.incidents import router as incidents_router
 from app.api.v1.journeys import router as journeys_router
@@ -92,3 +93,4 @@ app.include_router(incidents_router, prefix=f"{settings.API_V1_STR}/incidents", 
 app.include_router(guardians_router, prefix=f"{settings.API_V1_STR}/guardians", tags=["Guardians"])
 app.include_router(journeys_router, prefix=f"{settings.API_V1_STR}/journeys", tags=["Safe Journey"])
 app.include_router(locations_router, prefix=f"{settings.API_V1_STR}/locations", tags=["Live Locations"])
+app.include_router(devices_router, prefix=f"{settings.API_V1_STR}/devices", tags=["Devices"])

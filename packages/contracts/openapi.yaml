@@ -696,6 +696,58 @@ paths:
               schema: { $ref: '#/components/schemas/LinkedLiveLocationsResponse' }
         '401': { $ref: '#/components/responses/UnauthorizedError' }
 
+  /devices:
+    post:
+      summary: Register or refresh an FCM push token for the authenticated user
+      operationId: registerDevice
+      tags: [Devices]
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceRegisterRequest' }
+      responses:
+        '201':
+          description: Registered or refreshed device record (token masked in response).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '422': { $ref: '#/components/responses/BadRequestError' }
+    get:
+      summary: List active push devices registered to the authenticated user
+      operationId: listDevices
+      tags: [Devices]
+      security: [{ BearerAuth: [] }]
+      responses:
+        '200':
+          description: Active devices for the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceListResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+
+  /devices/{device_id}:
+    delete:
+      summary: Revoke a registered push device token
+      operationId: revokeDevice
+      tags: [Devices]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: device_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Revoked device record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+
 components:
   securitySchemes:
     BearerAuth:
@@ -1242,6 +1294,36 @@ components:
           type: array
           items: { $ref: '#/components/schemas/LinkedUserLiveLocationItem' }
 
+    DeviceRegisterRequest:
+      type: object
+      required: [fcm_token]
+      properties:
+        fcm_token: { type: string, minLength: 16, maxLength: 4096 }
+        platform: { type: string, enum: [android, ios, web], default: android }
+        device_name: { type: string, maxLength: 120, nullable: true }
+
+    DeviceResponse:
+      type: object
+      required: [id, user_id, platform, token_preview, last_seen_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        platform: { type: string, enum: [android, ios, web] }
+        device_name: { type: string, nullable: true }
+        token_preview: { type: string }
+        last_seen_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    DeviceListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceResponse' }
+
     GuardianRelationship:
       type: object
       required: [id, owner_id, guardian_id, priority, status]
@@ -1370,3 +1452,33 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/LinkedUserLiveLocationItem' }
+
+    DeviceRegisterRequest:
+      type: object
+      required: [fcm_token]
+      properties:
+        fcm_token: { type: string, minLength: 16, maxLength: 4096 }
+        platform: { type: string, enum: [android, ios, web], default: android }
+        device_name: { type: string, maxLength: 120, nullable: true }
+
+    DeviceResponse:
+      type: object
+      required: [id, user_id, platform, token_preview, last_seen_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        platform: { type: string, enum: [android, ios, web] }
+        device_name: { type: string, nullable: true }
+        token_preview: { type: string }
+        last_seen_at: { type: string, format: date-time }
+        revoked_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    DeviceListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceResponse' }
