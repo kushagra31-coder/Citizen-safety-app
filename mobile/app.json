@@ -1,7 +1,8 @@
 {
   "expo": {
     "name": "Citizen Safety",
-    "slug": "sheild-ai-mobile",
+    "slug": "citizen-safety-app",
+    "owner": "kushagra_22",
     "version": "1.0.0",
     "orientation": "portrait",
     "scheme": "sheildai",
@@ -60,12 +61,12 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "9994bee5-eaa7-4bdd-8708-4ae46187fd50"
+        "projectId": "a8a82a32-04f7-4030-a2f0-568a7f5155a2"
       }
     },
     "runtimeVersion": "1.0.0",
     "updates": {
-      "url": "https://u.expo.dev/9994bee5-eaa7-4bdd-8708-4ae46187fd50"
+      "url": "https://u.expo.dev/a8a82a32-04f7-4030-a2f0-568a7f5155a2"
     }
   }
 }
