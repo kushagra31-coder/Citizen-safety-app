@@ -645,5 +645,22 @@ describe("Push Notification Device Token Registration", () => {
     assert.equal(shouldRegisterPushToken("real.jwt.token", "android"), true);
     assert.equal(shouldRegisterPushToken("real.jwt.token", "ios"), true);
   });
+
+  it("extracts incident_id only for sos_incident notification payloads", () => {
+    function extractIncidentId(data) {
+      if (!data || typeof data !== "object") return undefined;
+      if (data.type !== "sos_incident") return undefined;
+      return typeof data.incident_id === "string" && data.incident_id.trim()
+        ? data.incident_id.trim()
+        : undefined;
+    }
+
+    assert.equal(
+      extractIncidentId({ type: "sos_incident", incident_id: "inc-123" }),
+      "inc-123"
+    );
+    assert.equal(extractIncidentId({ type: "other", incident_id: "inc-123" }), undefined);
+    assert.equal(extractIncidentId(null), undefined);
+  });
 });
 

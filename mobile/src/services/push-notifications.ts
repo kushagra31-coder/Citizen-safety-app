@@ -88,9 +88,53 @@ export async function unregisterPushDevice(): Promise<void> {
     const deviceId = await AsyncStorage.getItem(REGISTERED_DEVICE_ID_KEY);
     if (deviceId) {
       await revokeDeviceAPI(deviceId);
-      await AsyncStorage.removeItem(REGISTERED_DEVICE_ID_KEY);
+    await AsyncStorage.removeItem(REGISTERED_DEVICE_ID_KEY);
     }
   } catch {
     // Non-blocking cleanup on sign-out
   }
+}
+
+export function extractSosIncidentIdFromNotificationData(data: unknown): string | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const record = data as Record<string, unknown>;
+  if (record.type !== "sos_incident") return undefined;
+  return typeof record.incident_id === "string" && record.incident_id.trim()
+    ? record.incident_id.trim()
+    : undefined;
+}
+
+/**
+ * Listens for notification taps (including cold-start launches) and invokes
+ * the handler when a user opens an incoming Citizen Safety SOS alert.
+ */
+export function subscribeToSosNotificationResponses(
+  onOpenIncident: (incidentId?: string) => void
+): () => void {
+  if (Platform.OS === "web") {
+    return () => {};
+  }
+
+  let active = true;
+  Notifications.getLastNotificationResponseAsync()
+    .then((response) => {
+      if (!active || !response) return;
+      const data = response.notification.request.content.data;
+      if (data && typeof data === "object" && (data as Record<string, unknown>).type === "sos_incident") {
+        onOpenIncident(extractSosIncidentIdFromNotificationData(data));
+      }
+    })
+    .catch(() => {});
+
+  const subscription = Notifications.addNotificationResponseReceivedListener((response) => {
+    const data = response.notification.request.content.data;
+    if (data && typeof data === "object" && (data as Record<string, unknown>).type === "sos_incident") {
+      onOpenIncident(extractSosIncidentIdFromNotificationData(data));
+    }
+  });
+
+  return () => {
+    active = false;
+    subscription.remove();
+  };
 }

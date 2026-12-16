@@ -5,6 +5,7 @@ import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
+import { subscribeToSosNotificationResponses } from "../src/services/push-notifications";
 
 function RootLayoutNav() {
   const { session, loading } = useAuth();
@@ -24,6 +25,13 @@ function RootLayoutNav() {
       router.replace("/(tabs)");
     }
   }, [session, loading, segments]);
+
+  useEffect(() => {
+    if (!session) return;
+    return subscribeToSosNotificationResponses(() => {
+      router.push("/(tabs)/incident" as any);
+    });
+  }, [session, router]);
 
   if (loading) {
     return (
