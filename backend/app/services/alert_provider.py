@@ -68,7 +68,7 @@ class FcmAlertProvider:
         self._db = db
         self._owner_id = owner_id
         self._service_account = _load_service_account(service_account_json, service_account_file)
-        self._project_id = project_id or settings.FCM_PROJECT_ID or self._service_account.get("project_id")
+        self._project_id = project_id or self._service_account.get("project_id") or settings.FCM_PROJECT_ID
         if not self._project_id:
             raise RuntimeError("FCM_PROJECT_ID_MISSING")
         self._http_client = http_client
