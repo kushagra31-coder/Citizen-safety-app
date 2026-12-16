@@ -25,6 +25,7 @@ export default function SignInScreen() {
 
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   const validateForm = (): boolean => {
     setErrorMessage(null);
@@ -66,6 +67,7 @@ export default function SignInScreen() {
 
     setLoading(true);
     setErrorMessage(null);
+    setInfoMessage(null);
 
     try {
       if (isSignUp) {
@@ -76,6 +78,9 @@ export default function SignInScreen() {
           } else {
             setErrorMessage(res.error);
           }
+        } else if (res.needsEmailConfirmation) {
+          setInfoMessage("Account created! Check your email to confirm before signing in (or turn off Confirm Email in Supabase Auth).");
+          setIsSignUp(false);
         }
       } else {
         const res = await signIn(email, password);
@@ -126,6 +131,12 @@ export default function SignInScreen() {
           </View>
 
           <View style={styles.cardContainer}>
+            {infoMessage ? (
+              <View style={styles.infoBox}>
+                <Text style={styles.infoText}>✅ {infoMessage}</Text>
+              </View>
+            ) : null}
+
             {errorMessage ? (
               <View style={styles.errorBox}>
                 <Text style={styles.errorText}>⚠️ {errorMessage}</Text>
@@ -313,6 +324,20 @@ const styles = StyleSheet.create({
   errorText: {
     color: "#fca5a5",
     fontSize: 13,
+    lineHeight: 18,
+  },
+  infoBox: {
+    backgroundColor: "rgba(16, 185, 129, 0.14)",
+    borderWidth: 1,
+    borderColor: "rgba(16, 185, 129, 0.4)",
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 16,
+  },
+  infoText: {
+    color: "#6ee7b7",
+    fontSize: 13,
+    fontWeight: "600",
     lineHeight: 18,
   },
   inputLabel: {

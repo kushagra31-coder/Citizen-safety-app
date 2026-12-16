@@ -10,7 +10,7 @@ import {
   TextInput,
   Modal,
 } from "react-native";
-import { fetchGuardiansAPI, createGuardianInviteAPI } from "../../src/services/api";
+import { fetchGuardiansAPI, createGuardianInviteAPI, acceptGuardianInviteAPI } from "../../src/services/api";
 import {
   emergencyContactsService,
   EmergencyContact,
@@ -21,6 +21,8 @@ import {
 export default function GuardiansScreen() {
   const [contacts, setContacts] = useState<EmergencyContact[]>([]);
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
+  const [acceptTokenInput, setAcceptTokenInput] = useState("");
+  const [acceptingInvite, setAcceptingInvite] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   // Add / Edit Contact Modal state
@@ -110,14 +112,48 @@ export default function GuardiansScreen() {
   };
 
   const handleCreateInvite = async () => {
-    const res = await createGuardianInviteAPI();
-    if (res && res.invite_url) {
+    const targetContact = contacts.find((c) => !c.isSelf) || contacts[0];
+    const nextPriority = Math.max(1, contacts.filter((c) => !c.isSelf).length + 1);
+    const res = await createGuardianInviteAPI(
+      targetContact?.name || "Trusted Guardian",
+      targetContact?.phone || "+919876543210",
+      nextPriority
+    );
+    if (res && res.token) {
+      setInviteUrl(res.token);
+      Alert.alert(
+        "Guardian Invite Token Ready",
+        `Have your guardian sign in and paste this token in Guardians → Accept Invite:\n\n${res.token}`
+      );
+    } else if (res && res.invite_url) {
       setInviteUrl(res.invite_url);
       Alert.alert("Invite Link Generated", `Share with your guardian:\n${res.invite_url}`);
     } else {
-      const mockUrl = "https://citizensafety.app/invite/g_7718a";
-      setInviteUrl(mockUrl);
-      Alert.alert("Add Trusted Guardian", `Share invite link:\n${mockUrl}`);
+      Alert.alert(
+        "Backend Offline or Demo Mode",
+        "Sign in with a real account and ensure the backend API is reachable to generate a live guardian invite token."
+      );
+    }
+  };
+
+  const handleAcceptInvite = async () => {
+    const trimmed = acceptTokenInput.trim();
+    if (!trimmed) {
+      Alert.alert("Invite Token Required", "Paste the guardian invite token you received.");
+      return;
+    }
+    setAcceptingInvite(true);
+    try {
+      const res = await acceptGuardianInviteAPI(trimmed);
+      if (res.ok) {
+        setAcceptTokenInput("");
+        Alert.alert("Guardian Linked", "You are now linked as an accepted guardian for live SOS alerts.");
+        await loadGuardians();
+      } else {
+        Alert.alert("Invite Not Accepted", res.error || "Check the token and try again.");
+      }
+    } finally {
+      setAcceptingInvite(false);
     }
   };
 
@@ -192,10 +228,35 @@ export default function GuardiansScreen() {
 
       {inviteUrl && (
         <View style={styles.inviteCard}>
-          <Text style={styles.inviteCardTitle}>Active Guardian Invite Link:</Text>
-          <Text style={styles.inviteUrl}>{inviteUrl}</Text>
+          <Text style={styles.inviteCardTitle}>Active Guardian Invite Token (tap & hold to copy):</Text>
+          <Text style={styles.inviteUrl} selectable>{inviteUrl}</Text>
         </View>
       )}
+
+      <View style={styles.acceptInviteCard}>
+        <Text style={styles.acceptInviteTitle}>Accept a Guardian Invite</Text>
+        <View style={styles.acceptInviteRow}>
+          <TextInput
+            style={styles.acceptInviteInput}
+            value={acceptTokenInput}
+            onChangeText={setAcceptTokenInput}
+            placeholder="Paste invite token here..."
+            placeholderTextColor="#64748b"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <TouchableOpacity
+            onPress={handleAcceptInvite}
+            disabled={acceptingInvite}
+            style={styles.acceptInviteBtn}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.acceptInviteBtnText}>
+              {acceptingInvite ? "..." : "Accept"}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
 
       {/* Active Contacts Header */}
       <Text style={styles.sectionHeader}>ACTIVE CONTACTS ({contacts.length})</Text>
@@ -502,4 +563,45 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   modalSaveText: { color: "#FFFFFF", fontWeight: "900", fontSize: 14 },
+  acceptInviteCard: {
+    backgroundColor: "#0d1527",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 18,
+  },
+  acceptInviteTitle: {
+    color: "#cbd5e1",
+    fontSize: 12,
+    fontWeight: "800",
+    marginBottom: 8,
+  },
+  acceptInviteRow: {
+    flexDirection: "row",
+    gap: 8,
+    alignItems: "center",
+  },
+  acceptInviteInput: {
+    flex: 1,
+    backgroundColor: "#080d1a",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    color: "#FFFFFF",
+    fontSize: 13,
+  },
+  acceptInviteBtn: {
+    backgroundColor: "#0284c7",
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  acceptInviteBtnText: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "800",
+  },
 });

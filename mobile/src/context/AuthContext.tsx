@@ -14,7 +14,7 @@ interface AuthContextType {
     password: string,
     displayName?: string,
     phoneNumber?: string
-  ) => Promise<{ error: string | null }>;
+  ) => Promise<{ error: string | null; needsEmailConfirmation?: boolean }>;
   signOut: () => Promise<{ error: string | null }>;
   loginAsDemo: (name?: string, email?: string) => void;
 }
@@ -82,7 +82,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(res.session);
       setUser(res.user);
     }
-    return { error: res.error };
+    return {
+      error: res.error,
+      needsEmailConfirmation: Boolean(!res.error && res.user && !res.session),
+    };
   };
 
   const signUp = async (
@@ -96,7 +99,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setSession(res.session);
       setUser(res.user);
     }
-    return { error: res.error };
+    return {
+      error: res.error,
+      needsEmailConfirmation: Boolean(!res.error && res.user && !res.session),
+    };
   };
 
   const signOut = async () => {

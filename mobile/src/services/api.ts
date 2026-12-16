@@ -166,31 +166,65 @@ export async function sendLocationAPI(incidentId: string, location: { latitude: 
 export async function fetchGuardiansAPI() {
   try {
     const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) return [];
     const res = await fetchWithTimeout(`${API_BASE_URL}/guardians`, {
       headers: { ...authHeader }
     });
     if (!res.ok) return [];
-    return await res.json();
+    const data = await res.json();
+    return Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
   } catch (err) {
     return [];
   }
 }
 
-export async function createGuardianInviteAPI() {
+export async function createGuardianInviteAPI(
+  displayName: string = "Trusted Guardian",
+  phoneNumber: string = "+919876543210",
+  priority: number = 1
+) {
   try {
     const authHeader = await getAuthHeader();
-    const res = await fetchWithTimeout(`${API_BASE_URL}/guardian-invites`, {
+    if (!authHeader.Authorization) return null;
+    const res = await fetchWithTimeout(`${API_BASE_URL}/guardians/invites`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...authHeader
       },
-      body: JSON.stringify({ display_name: "New Guardian", priority: 1 })
+      body: JSON.stringify({
+        display_name: displayName.trim() || "Trusted Guardian",
+        phone_number: phoneNumber.trim() || "+919876543210",
+        priority,
+      })
     });
     if (!res.ok) return null;
     return await res.json();
   } catch (err) {
     return null;
+  }
+}
+
+export async function acceptGuardianInviteAPI(token: string): Promise<{ ok: boolean; error?: string; data?: any }> {
+  try {
+    const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) return { ok: false, error: "Sign in with a real account first." };
+    const cleaned = token.trim().replace(/^https?:\/\/[^/]+\/invite\//i, "");
+    const res = await fetchWithTimeout(`${API_BASE_URL}/guardians/accept`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeader
+      },
+      body: JSON.stringify({ token: cleaned })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: body?.detail || `Failed (${res.status})` };
+    }
+    return { ok: true, data: body };
+  } catch {
+    return { ok: false, error: "Network error contacting backend." };
   }
 }
 
