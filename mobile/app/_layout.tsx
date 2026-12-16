@@ -5,6 +5,7 @@ import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
+import { startAutoOtaUpdateSync } from "../src/services/ota-updates";
 import { subscribeToSosNotificationResponses } from "../src/services/push-notifications";
 
 function RootLayoutNav() {
@@ -32,6 +33,10 @@ function RootLayoutNav() {
       router.push("/(tabs)/incident" as any);
     });
   }, [session, router]);
+
+  useEffect(() => {
+    return startAutoOtaUpdateSync();
+  }, []);
 
   if (loading) {
     return (
