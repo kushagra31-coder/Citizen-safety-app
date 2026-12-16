@@ -16,6 +16,7 @@ import { voiceTriggerEngine, VoiceSensitivity, VoiceState } from "../../src/serv
 import { shakeDetector } from "../../src/services/shake-detector";
 import { createIncidentAPI } from "../../src/services/api";
 import { offlineOutbox } from "../../src/services/offline-outbox";
+import { triggerAutomaticRelationAlerts } from "../../src/services/emergency-contacts";
 
 export default function TriggersScreen() {
   const [shakeEnabled, setShakeEnabled] = useState(true);
@@ -123,8 +124,13 @@ export default function TriggersScreen() {
 
       Alert.alert(
         trigger === "shake" ? "🚨 Shake Trigger Activated!" : "🚨 Voice Trigger Detected!",
-        `Detected "${keyword.toUpperCase()}". Broadcasting SOS alert.`
+        `Detected "${keyword.toUpperCase()}". Broadcasting SOS & alerting your relations.`
       );
+      void triggerAutomaticRelationAlerts({
+        latitude: coords?.latitude,
+        longitude: coords?.longitude,
+        incidentId: res?.id || clientEventId,
+      });
     } catch (err) {
       console.error("[VoiceSOS] Error dispatching voice SOS:", err);
     } finally {

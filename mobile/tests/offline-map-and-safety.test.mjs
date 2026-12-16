@@ -760,6 +760,25 @@ describe("Dynamic PostGIS Route Scoring & Journey List Alignment", () => {
   });
 });
 
+// 23. Automatic Relation Contact Filtering & Emergency Call URI
+describe("SOS Auto-Message and Auto-Call Relation Filtering", () => {
+  function pickRelationTargets(contacts) {
+    const relations = contacts.filter((c) => !c.isSelf && String(c.phone || "").replace(/\D/g, "").length >= 8);
+    return relations.length > 0 ? relations : contacts.filter((c) => String(c.phone || "").replace(/\D/g, "").length >= 8);
+  }
+
+  it("prioritizes non-self relations over user's own number for auto-SMS and auto-call", () => {
+    const targets = pickRelationTargets([
+      { id: "1", name: "My Number", phone: "+919302266309", isSelf: true },
+      { id: "2", name: "Mom", phone: "+918435841607", isSelf: false },
+    ]);
+    assert.equal(targets.length, 1);
+    assert.equal(targets[0].name, "Mom");
+    assert.equal(`tel:${targets[0].phone}`, "tel:+918435841607");
+  });
+});
+
+
 
 
 

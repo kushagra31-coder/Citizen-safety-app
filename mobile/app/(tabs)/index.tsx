@@ -35,12 +35,17 @@ import { useAuth } from "../../src/context/AuthContext";
 import { SafetyMap } from "../../src/components/SafetyMap";
 import { EvidenceRecorderModal } from "../../src/components/EvidenceRecorderModal";
 import { LiveShareModal } from "../../src/components/LiveShareModal";
+import { ReportHazardModal } from "../../src/components/ReportHazardModal";
+import { SafetyHazardReport, safetyRadarService } from "../../src/services/safety-radar";
 import { generateSecureUUID } from "../../src/utils/uuid";
 import {
   emergencyContactsService,
   EmergencyContact,
   buildSOSBroadcastMessage,
+  callPhoneNumber,
+  getAlertableRelationContacts,
   sendSMSToPhones,
+  triggerAutomaticRelationAlerts,
 } from "../../src/services/emergency-contacts";
 import { locationTrailService, TrailPoint } from "../../src/services/location-trail";
 
@@ -62,7 +67,11 @@ export default function HomeScreen() {
   // Modals & Live Travel Data
   const [showEvidenceModal, setShowEvidenceModal] = useState(false);
   const [showLiveShareModal, setShowLiveShareModal] = useState(false);
+  const [showHazardModal, setShowHazardModal] = useState(false);
+  const [autoContactOnSos, setAutoContactOnSos] = useState(true);
+  const [preferCallFirst, setPreferCallFirst] = useState(false);
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
+  const [safetyZones, setSafetyZones] = useState<SafetyHazardReport[]>([]);
   const [locationTrail, setLocationTrail] = useState<TrailPoint[]>([]);
 
   // Developer Failure State Simulators
@@ -125,6 +134,7 @@ export default function HomeScreen() {
 
     const unsubContacts = emergencyContactsService.subscribe(setEmergencyContacts);
     const unsubTrail = locationTrailService.subscribe(setLocationTrail);
+    void safetyRadarService.syncCommunityHazardsFromBackend().then(setSafetyZones);
 
     return () => {
       unsubContacts();
@@ -159,6 +169,11 @@ export default function HomeScreen() {
             accuracy: initial.coords.accuracy,
           });
           void syncLiveLocationFix(initial.coords);
+          void safetyRadarService
+            .syncCommunityHazardsFromBackend(initial.coords.latitude, initial.coords.longitude)
+            .then((zones) => {
+              if (isMounted) setSafetyZones(zones);
+            });
         }
 
         subscription = await Location.watchPositionAsync(
@@ -437,6 +452,16 @@ export default function HomeScreen() {
       };
       setActiveIncident(offlineIncident);
       activeIncidentRef.current = offlineIncident;
+      if (autoContactOnSos) {
+        void triggerAutomaticRelationAlerts({
+          latitude: gpsActive ? location?.latitude : undefined,
+          longitude: gpsActive ? location?.longitude : undefined,
+          incidentId: clientEventId,
+          senderName: userDisplayName,
+          locationTrail,
+          preferCallFirst,
+        });
+      }
       return;
     }
 
@@ -457,6 +482,17 @@ export default function HomeScreen() {
       };
       setActiveIncident(localIncident);
       activeIncidentRef.current = localIncident;
+    }
+
+    if (autoContactOnSos) {
+      void triggerAutomaticRelationAlerts({
+        latitude: gpsActive ? location?.latitude : undefined,
+        longitude: gpsActive ? location?.longitude : undefined,
+        incidentId: res?.id || clientEventId,
+        senderName: userDisplayName,
+        locationTrail,
+        preferCallFirst,
+      });
     }
   } catch (err) {
     console.error("[SOS] Error firing SOS alert:", err);
@@ -539,6 +575,27 @@ export default function HomeScreen() {
             />
           </View>
         </View>
+        <View style={[styles.simulatorRow, { marginTop: 10 }]}>
+          <View style={styles.toggleGroup}>
+            <Text style={styles.greenDot}>📞</Text>
+            <Text style={styles.toggleLabel}>Auto-SMS & Call on SOS</Text>
+            <Switch
+              value={autoContactOnSos}
+              onValueChange={setAutoContactOnSos}
+              trackColor={{ false: "#374151", true: "#ec4899" }}
+              thumbColor={autoContactOnSos ? "#fdf2f8" : "#9ca3af"}
+            />
+          </View>
+          <TouchableOpacity
+            onPress={() => setPreferCallFirst((p) => !p)}
+            style={styles.callModePill}
+            activeOpacity={0.8}
+          >
+            <Text style={styles.callModePillText}>
+              {preferCallFirst ? "Order: Call First" : "Order: SMS → Call"}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Status Banner */}
@@ -598,27 +655,46 @@ export default function HomeScreen() {
             <TouchableOpacity
               onPress={async () => {
                 const list = emergencyContacts.length > 0 ? emergencyContacts : await emergencyContactsService.getContacts();
+                const targets = getAlertableRelationContacts(list);
                 const msg = buildSOSBroadcastMessage({
-                  latitude: location?.latitude ?? 28.6139,
-                  longitude: location?.longitude ?? 77.2090,
+                  latitude: location?.latitude ?? NaN,
+                  longitude: location?.longitude ?? NaN,
                   incidentId: activeIncident.id,
                   isSosActive: true,
                   senderName: userDisplayName,
                   locationTrail,
                 });
-                await sendSMSToPhones(list.map((c) => c.phone), msg);
+                await sendSMSToPhones(targets.map((c) => c.phone), msg);
               }}
               style={[styles.sosDirectBtn, styles.sosSmsDirectBtn]}
               activeOpacity={0.8}
             >
-              <Text style={styles.sosDirectBtnText}>✉️ SMS Contacts ({emergencyContacts.length})</Text>
+              <Text style={styles.sosDirectBtnText}>✉️ SMS ({getAlertableRelationContacts(emergencyContacts).length})</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={async () => {
+                const list = emergencyContacts.length > 0 ? emergencyContacts : await emergencyContactsService.getContacts();
+                const primary = getAlertableRelationContacts(list)[0];
+                if (!primary) {
+                  Alert.alert("No Relation Phone", "Add a guardian or relation phone number in the Guardians tab.");
+                  return;
+                }
+                const ok = await callPhoneNumber(primary.phone);
+                if (!ok) Alert.alert("Call Unavailable", `Could not open dialer for ${primary.phone}.`);
+              }}
+              style={[styles.sosDirectBtn, styles.sosCallDirectBtn]}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.sosDirectBtnText}>
+                📞 Call {getAlertableRelationContacts(emergencyContacts)[0]?.name?.split(" ")[0] || "Relation"}
+              </Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => setShowLiveShareModal(true)}
               style={[styles.sosDirectBtn, styles.sosWaDirectBtn]}
               activeOpacity={0.8}
             >
-              <Text style={styles.sosDirectBtnText}>💬 WhatsApp Contacts</Text>
+              <Text style={styles.sosDirectBtnText}>💬 WhatsApp</Text>
             </TouchableOpacity>
           </View>
           <TouchableOpacity onPress={handleResolveIncident} style={styles.resolveBtn}>
@@ -703,6 +779,7 @@ export default function HomeScreen() {
           longitude={location?.longitude}
           accuracy={location?.accuracy || 12}
           locationTrail={locationTrail}
+          safetyZones={safetyZones}
           isSosActive={!!activeIncident && activeIncident.status !== "resolved"}
           height={290}
           onOpenMapManager={() => router.push("/offline-maps" as any)}
@@ -730,21 +807,12 @@ export default function HomeScreen() {
           </TouchableOpacity>
 
           <TouchableOpacity
-            onPress={() => {
-              Alert.alert("Clear Location Trace", "Reset your recorded travelled GPS trace?", [
-                { text: "Cancel", style: "cancel" },
-                {
-                  text: "Clear",
-                  style: "destructive",
-                  onPress: () => locationTrailService.clearTrail(),
-                },
-              ]);
-            }}
+            onPress={() => setShowHazardModal(true)}
             activeOpacity={0.8}
             style={[styles.quickActionBtn, styles.pinHazardBtn]}
           >
-            <Text style={styles.quickActionIcon}>🧹</Text>
-            <Text style={styles.quickActionLabel}>Clear Trace</Text>
+            <Text style={styles.quickActionIcon}>📍</Text>
+            <Text style={styles.quickActionLabel}>Pin Zone</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -799,6 +867,14 @@ export default function HomeScreen() {
         locationTrail={locationTrail}
         latitude={location?.latitude || 28.6139}
         longitude={location?.longitude || 77.2090}
+      />
+
+      <ReportHazardModal
+        visible={showHazardModal}
+        onClose={() => setShowHazardModal(false)}
+        latitude={location?.latitude || 28.6139}
+        longitude={location?.longitude || 77.2090}
+        onHazardReported={(hazard) => setSafetyZones((prev) => [hazard, ...prev])}
       />
     </ScrollView>
   );
@@ -1001,8 +1077,24 @@ const styles = StyleSheet.create({
   sosSmsDirectBtn: {
     backgroundColor: "#0369a1"
   },
+  sosCallDirectBtn: {
+    backgroundColor: "#b91c1c"
+  },
   sosWaDirectBtn: {
     backgroundColor: "#15803d"
+  },
+  callModePill: {
+    backgroundColor: "#1e293b",
+    borderWidth: 1,
+    borderColor: "#334155",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 10
+  },
+  callModePillText: {
+    color: "#38bdf8",
+    fontSize: 11,
+    fontWeight: "800"
   },
   sosDirectBtnText: {
     color: "#ffffff",

@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { Linking, Platform, Share } from "react-native";
+import { AppState, AppStateStatus, Linking, Platform, Share } from "react-native";
 import { TrailPoint, calculateTrailDistanceKm } from "./location-trail";
 import { validatePhoneInput, validateSafeText } from "../utils/validation";
 
@@ -177,6 +177,124 @@ export async function sendSMSToPhones(phones: string[], message: string): Promis
     await Share.share({ message });
     return "share";
   }
+}
+
+export async function callPhoneNumber(phone: string): Promise<boolean> {
+  const normalized = normalizePhoneNumber(phone);
+  if (normalized.replace(/\D/g, "").length < 8) return false;
+  try {
+    await Linking.openURL(`tel:${normalized}`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getAlertableRelationContacts(contacts: EmergencyContact[]): EmergencyContact[] {
+  const relations = contacts.filter(
+    (c) => !c.isSelf && normalizePhoneNumber(c.phone).replace(/\D/g, "").length >= 8
+  );
+  if (relations.length > 0) return relations;
+  return contacts.filter((c) => normalizePhoneNumber(c.phone).replace(/\D/g, "").length >= 8);
+}
+
+let pendingResumeCallTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingResumeSub: { remove: () => void } | null = null;
+
+function scheduleAutoCallOnReturn(phone: string) {
+  if (pendingResumeSub) {
+    pendingResumeSub.remove();
+    pendingResumeSub = null;
+  }
+  if (pendingResumeCallTimer) {
+    clearTimeout(pendingResumeCallTimer);
+    pendingResumeCallTimer = null;
+  }
+
+  const startedAt = Date.now();
+  let sawBackground = false;
+  const sub = AppState.addEventListener("change", (nextState: AppStateStatus) => {
+    if (nextState === "background" || nextState === "inactive") {
+      sawBackground = true;
+      return;
+    }
+    if (nextState === "active" && sawBackground && Date.now() - startedAt <= 90_000) {
+      sub.remove();
+      pendingResumeSub = null;
+      if (pendingResumeCallTimer) {
+        clearTimeout(pendingResumeCallTimer);
+        pendingResumeCallTimer = null;
+      }
+      setTimeout(() => {
+        void callPhoneNumber(phone);
+      }, 350);
+    }
+  });
+  pendingResumeSub = sub;
+
+  pendingResumeCallTimer = setTimeout(() => {
+    if (pendingResumeSub) {
+      pendingResumeSub.remove();
+      pendingResumeSub = null;
+    }
+  }, 95_000);
+}
+
+/**
+ * Automatically sends an SOS SMS/message with live coordinates to linked relations and initiates
+ * an emergency phone call to the primary relation as soon as SOS starts.
+ */
+export async function triggerAutomaticRelationAlerts(params: {
+  latitude?: number | null;
+  longitude?: number | null;
+  incidentId?: string;
+  senderName?: string;
+  locationTrail?: TrailPoint[];
+  preferCallFirst?: boolean;
+}): Promise<{
+  smsTriggered: boolean;
+  callTriggered: boolean;
+  targetPhones: string[];
+  primaryContact?: EmergencyContact;
+}> {
+  const allContacts = await emergencyContactsService.getContacts();
+  const targets = getAlertableRelationContacts(allContacts);
+  const targetPhones = targets.map((c) => normalizePhoneNumber(c.phone)).filter(Boolean);
+  const primaryContact = targets[0];
+
+  if (targetPhones.length === 0) {
+    return { smsTriggered: false, callTriggered: false, targetPhones: [] };
+  }
+
+  const msg = buildSOSBroadcastMessage({
+    latitude: params.latitude ?? NaN,
+    longitude: params.longitude ?? NaN,
+    incidentId: params.incidentId,
+    isSosActive: true,
+    senderName: params.senderName,
+    locationTrail: params.locationTrail,
+  });
+
+  if (params.preferCallFirst && primaryContact) {
+    const callOk = await callPhoneNumber(primaryContact.phone);
+    return {
+      smsTriggered: false,
+      callTriggered: callOk,
+      targetPhones,
+      primaryContact,
+    };
+  }
+
+  const smsMode = await sendSMSToPhones(targetPhones, msg);
+  if (primaryContact) {
+    scheduleAutoCallOnReturn(primaryContact.phone);
+  }
+  return {
+    smsTriggered: smsMode === "sms" || smsMode === "sms_single",
+    callTriggered: Boolean(primaryContact),
+    targetPhones,
+    primaryContact,
+  };
 }
 
 class EmergencyContactsService {
