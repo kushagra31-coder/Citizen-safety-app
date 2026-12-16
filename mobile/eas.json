@@ -18,6 +18,7 @@
       "env": {
         "EXPO_PUBLIC_SUPABASE_URL": "https://jbiqxixsrepbzdqpdnck.supabase.co",
         "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_945jgkt3haqZmdHThqivXw_QUEio1hc",
+        "EXPO_PUBLIC_API_URL": "https://7af4d9d31bb9e5.app.lhr.life/api/v1",
         "EXPO_PUBLIC_MAP_STYLE_URL": "https://tiles.openfreemap.org/styles/liberty"
       },
       "android": {
