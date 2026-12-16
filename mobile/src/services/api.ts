@@ -364,3 +364,54 @@ export async function upsertLiveLocationAPI(
     return { ok: false, status: 0 };
   }
 }
+
+export interface DeviceRegisterPayload {
+  fcm_token: string;
+  platform: "android" | "ios" | "web";
+  device_name?: string | null;
+}
+
+export interface RegisteredDeviceResponse {
+  id: string;
+  user_id: string;
+  platform: "android" | "ios" | "web";
+  device_name?: string | null;
+  token_preview: string;
+  last_seen_at: string;
+  revoked_at?: string | null;
+}
+
+export async function registerDeviceAPI(
+  payload: DeviceRegisterPayload
+): Promise<{ ok: boolean; status: number; data?: RegisteredDeviceResponse }> {
+  try {
+    const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) return { ok: false, status: 401 };
+    const res = await fetchWithTimeout(`${API_BASE_URL}/devices`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeader,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    return { ok: true, status: res.status, data: await res.json() };
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+export async function revokeDeviceAPI(deviceId: string): Promise<boolean> {
+  try {
+    const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization || !deviceId) return false;
+    const res = await fetchWithTimeout(`${API_BASE_URL}/devices/${deviceId}`, {
+      method: "DELETE",
+      headers: { ...authHeader },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}

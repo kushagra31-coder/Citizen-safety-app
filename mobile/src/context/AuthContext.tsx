@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { Session, User } from "@supabase/supabase-js";
 import { supabase } from "../services/supabase";
 import { signInWithEmail, signUpWithEmail, signOut as authSignOut } from "../services/auth";
+import { registerPushDeviceForSession, unregisterPushDevice } from "../services/push-notifications";
 
 interface AuthContextType {
   session: Session | null;
@@ -44,6 +45,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setSession(session);
           setUser(session?.user ?? null);
           setLoading(false);
+          if (session?.access_token) {
+            void registerPushDeviceForSession(session.access_token);
+          }
         }
       })
       .catch(() => {
@@ -60,6 +64,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSession(session);
         setUser(session?.user ?? null);
         setLoading(false);
+        if (session?.access_token) {
+          void registerPushDeviceForSession(session.access_token);
+        }
       }
     });
 
@@ -93,6 +100,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOut = async () => {
+    await unregisterPushDevice();
     const res = await authSignOut();
     setSession(null);
     setUser(null);

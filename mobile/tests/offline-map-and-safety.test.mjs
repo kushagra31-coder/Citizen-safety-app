@@ -631,3 +631,19 @@ describe("Location Travelled Trace & OpenFreeMap Street Style", () => {
   });
 });
 
+// 19. Push Notification Device Token Registration Guards
+describe("Push Notification Device Token Registration", () => {
+  function shouldRegisterPushToken(accessToken, platformOs) {
+    if (!accessToken || accessToken === "mock-demo-access-token") return false;
+    return platformOs === "android" || platformOs === "ios";
+  }
+
+  it("skips push registration for demo mode, signed-out state, and web", () => {
+    assert.equal(shouldRegisterPushToken(null, "android"), false);
+    assert.equal(shouldRegisterPushToken("mock-demo-access-token", "android"), false);
+    assert.equal(shouldRegisterPushToken("real.jwt.token", "web"), false);
+    assert.equal(shouldRegisterPushToken("real.jwt.token", "android"), true);
+    assert.equal(shouldRegisterPushToken("real.jwt.token", "ios"), true);
+  });
+});
+

@@ -1,0 +1,96 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as Notifications from "expo-notifications";
+import { Platform } from "react-native";
+import { registerDeviceAPI, revokeDeviceAPI } from "./api";
+
+const REGISTERED_DEVICE_ID_KEY = "CITIZEN_SAFETY_REGISTERED_DEVICE_ID_V1";
+
+export type PushRegistrationStatus =
+  | { status: "registered"; deviceId: string }
+  | { status: "skipped" | "denied" | "unavailable" | "failed"; reason: string };
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
+    shouldPlaySound: true,
+    shouldSetBadge: true,
+  }),
+});
+
+async function ensureAndroidAlertChannel(): Promise<void> {
+  if (Platform.OS !== "android") return;
+  await Notifications.setNotificationChannelAsync("sos_alerts", {
+    name: "Emergency SOS Alerts",
+    importance: Notifications.AndroidImportance.MAX,
+    vibrationPattern: [0, 350, 200, 350],
+    sound: "default",
+    enableVibrate: true,
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+  });
+}
+
+/**
+ * Requests notification permission, fetches the native device push token (FCM on Android),
+ * and registers it with POST /api/v1/devices. Fails gracefully on web/simulators/Expo Go.
+ */
+export async function registerPushDeviceForSession(accessToken?: string | null): Promise<PushRegistrationStatus> {
+  if (!accessToken || accessToken === "mock-demo-access-token") {
+    return { status: "skipped", reason: "demo_or_signed_out" };
+  }
+  if (Platform.OS === "web") {
+    return { status: "skipped", reason: "web_unsupported" };
+  }
+
+  try {
+    await ensureAndroidAlertChannel();
+
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
+    if (existingStatus !== "granted") {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+    if (finalStatus !== "granted") {
+      return { status: "denied", reason: "permission_not_granted" };
+    }
+
+    const tokenData = await Notifications.getDevicePushTokenAsync();
+    const rawToken = typeof tokenData?.data === "string" ? tokenData.data.trim() : "";
+    if (!rawToken || rawToken.length < 16) {
+      return { status: "unavailable", reason: "empty_device_token" };
+    }
+
+    const platform = Platform.OS === "ios" ? "ios" : "android";
+    const result = await registerDeviceAPI({
+      fcm_token: rawToken,
+      platform,
+      device_name: `${Platform.OS}-device`,
+    });
+    if (!result.ok || !result.data?.id) {
+      return { status: "failed", reason: `api_status_${result.status}` };
+    }
+
+    await AsyncStorage.setItem(REGISTERED_DEVICE_ID_KEY, result.data.id);
+    return { status: "registered", deviceId: result.data.id };
+  } catch (err: any) {
+    console.warn("[Push] Device push registration skipped/unavailable:", err?.message || err);
+    return { status: "unavailable", reason: "native_token_unavailable" };
+  }
+}
+
+/**
+ * Revokes the locally stored registered device token before signing out.
+ */
+export async function unregisterPushDevice(): Promise<void> {
+  try {
+    const deviceId = await AsyncStorage.getItem(REGISTERED_DEVICE_ID_KEY);
+    if (deviceId) {
+      await revokeDeviceAPI(deviceId);
+      await AsyncStorage.removeItem(REGISTERED_DEVICE_ID_KEY);
+    }
+  } catch {
+    // Non-blocking cleanup on sign-out
+  }
+}
