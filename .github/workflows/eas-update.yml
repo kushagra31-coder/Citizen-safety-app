@@ -45,7 +45,7 @@ jobs:
       - name: Ensure preview branch and channel exist
         run: |
           eas branch:create preview --non-interactive || true
-          eas channel:create preview --branch preview --non-interactive || true
+          eas channel:create preview --non-interactive || true
 
       - name: Publish update to preview channel
         env:
