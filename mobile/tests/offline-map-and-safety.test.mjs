@@ -693,4 +693,46 @@ describe("Strict Email, Phone & Anti-Injection Validation", () => {
   });
 });
 
+// 21. Android Acoustic Voice Distress Trigger Calibration & Burst Detection
+describe("Android Acoustic Voice Distress Detector", () => {
+  it("calibrates noise floor and triggers on two loud vocal distress bursts within 4 seconds", () => {
+    const state = {
+      baselineDb: -48,
+      sampleCount: 0,
+      peakTimestamps: [],
+      sustainedStartMs: null,
+      lastPeakAt: 0,
+      currentlyAboveThreshold: false,
+    };
+
+    function step(db, nowMs) {
+      if (state.sampleCount < 8) {
+        state.baselineDb = state.sampleCount === 0 ? db : state.baselineDb * 0.7 + db * 0.3;
+        state.sampleCount += 1;
+        return false;
+      }
+      const thresholdDb = Math.max(-18, Math.min(-10, state.baselineDb + 18));
+      state.peakTimestamps = state.peakTimestamps.filter((ts) => nowMs - ts <= 4000);
+      if (db >= thresholdDb) {
+        if (!state.currentlyAboveThreshold && nowMs - state.lastPeakAt >= 280) {
+          state.peakTimestamps.push(nowMs);
+          state.lastPeakAt = nowMs;
+        }
+        state.currentlyAboveThreshold = true;
+        return state.peakTimestamps.length >= 2;
+      }
+      state.currentlyAboveThreshold = false;
+      return false;
+    }
+
+    for (let i = 0; i < 8; i++) {
+      assert.equal(step(-46, i * 120), false);
+    }
+    assert.equal(step(-10, 1200), false);
+    assert.equal(step(-42, 1600), false);
+    assert.equal(step(-9, 2100), true);
+  });
+});
+
+
 

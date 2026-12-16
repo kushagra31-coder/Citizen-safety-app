@@ -10,23 +10,43 @@ import {
   Linking
 } from "react-native";
 import { Audio } from "expo-av";
+import * as Location from "expo-location";
 import { generateSecureUUID } from "../../src/utils/uuid";
-import { voiceTriggerEngine, VoiceState } from "../../src/services/voice-trigger";
+import { voiceTriggerEngine, VoiceSensitivity, VoiceState } from "../../src/services/voice-trigger";
+import { shakeDetector } from "../../src/services/shake-detector";
 import { createIncidentAPI } from "../../src/services/api";
 import { offlineOutbox } from "../../src/services/offline-outbox";
 
 export default function TriggersScreen() {
   const [shakeEnabled, setShakeEnabled] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [sensitivity, setSensitivity] = useState<VoiceSensitivity>("normal");
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [liveTranscript, setLiveTranscript] = useState<string>("");
+  const [audioLevel, setAudioLevel] = useState<number>(0);
   const [sirenPlaying, setSirenPlaying] = useState(false);
   const soundRef = useRef<Audio.Sound | null>(null);
   const isVoiceFiringRef = useRef(false);
 
   useEffect(() => {
+    if (shakeEnabled) {
+      void shakeDetector.start({
+        threshold: 3.0,
+        requiredPeaks: 2,
+        windowMs: 1500,
+        cooldownMs: 5000,
+        onShakeDetected: () => {
+          void handleTriggerSensorSOS("shake", "shake");
+        },
+      });
+    } else {
+      shakeDetector.stop();
+    }
+  }, [shakeEnabled]);
+
+  useEffect(() => {
     return () => {
-      voiceTriggerEngine.stopListening();
+      void voiceTriggerEngine.stopListening();
       if (soundRef.current) {
         soundRef.current.unloadAsync();
       }
@@ -38,41 +58,61 @@ export default function TriggersScreen() {
 
     if (value) {
       const ok = await voiceTriggerEngine.startListening({
-        onStateChange: (state, transcript) => {
+        sensitivity,
+        onStateChange: (state, transcript, level) => {
           setVoiceState(state);
-          if (transcript) setLiveTranscript(transcript);
+          if (transcript !== undefined) setLiveTranscript(transcript);
+          if (typeof level === "number") setAudioLevel(level);
         },
         onKeywordDetected: (keyword) => {
-          handleTriggerVoiceSOS(keyword);
+          setVoiceEnabled(false);
+          void handleTriggerSensorSOS("voice_keyword", keyword);
         }
       });
 
       if (!ok) {
-        console.log("Voice trigger start result:", ok);
+        setVoiceEnabled(false);
       }
     } else {
-      voiceTriggerEngine.stopListening();
+      await voiceTriggerEngine.stopListening();
       setVoiceState("idle");
       setLiveTranscript("");
+      setAudioLevel(0);
     }
   };
 
-  const handleTriggerVoiceSOS = async (keyword: string) => {
+  const handleTriggerSensorSOS = async (
+    trigger: "voice_keyword" | "shake",
+    keyword: string
+  ) => {
     if (isVoiceFiringRef.current) {
-      console.warn("[VoiceSOS] Alert dispatch already in flight; ignoring repeat keyword.");
+      console.warn("[VoiceSOS] Alert dispatch already in flight; ignoring repeat trigger.");
       return;
     }
     isVoiceFiringRef.current = true;
 
     try {
       const clientEventId = generateSecureUUID();
-      
-      Alert.alert("🚨 Voice Trigger Detected!", `Detected Keyword: "${keyword.toUpperCase()}". Broadcasting SOS alert.`);
+      let coords: { latitude: number; longitude: number; accuracy?: number | null } | undefined;
+      try {
+        const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        coords = pos.coords;
+      } catch {
+        // Proceed without blocking if GPS unavailable
+      }
 
       const payload = {
         client_event_id: clientEventId,
-        trigger: "voice_keyword" as const,
+        trigger,
         occurred_at: new Date().toISOString(),
+        location: coords
+          ? {
+              latitude: coords.latitude,
+              longitude: coords.longitude,
+              accuracy_m: coords.accuracy || 10,
+              captured_at: new Date().toISOString(),
+            }
+          : undefined,
         share_location: true
       };
 
@@ -80,12 +120,17 @@ export default function TriggersScreen() {
       if (!res) {
         await offlineOutbox.enqueue(payload);
       }
+
+      Alert.alert(
+        trigger === "shake" ? "🚨 Shake Trigger Activated!" : "🚨 Voice Trigger Detected!",
+        `Detected "${keyword.toUpperCase()}". Broadcasting SOS alert.`
+      );
     } catch (err) {
       console.error("[VoiceSOS] Error dispatching voice SOS:", err);
     } finally {
       setTimeout(() => {
         isVoiceFiringRef.current = false;
-      }, 3000); // 3-second debounce window prevents rapid spam from acoustic echoes
+      }, 3000);
     }
   };
 
@@ -154,21 +199,44 @@ export default function TriggersScreen() {
           />
         </View>
 
+        <View style={styles.sensitivityRow}>
+          <Text style={styles.sensitivityLabel}>Sensitivity:</Text>
+          <TouchableOpacity
+            onPress={() => setSensitivity("normal")}
+            style={[styles.sensBtn, sensitivity === "normal" && styles.sensBtnActive]}
+          >
+            <Text style={styles.sensBtnText}>Normal (Shout)</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setSensitivity("high")}
+            style={[styles.sensBtn, sensitivity === "high" && styles.sensBtnActive]}
+          >
+            <Text style={styles.sensBtnText}>High (Sensitive)</Text>
+          </TouchableOpacity>
+        </View>
+
         {/* UI State Readouts */}
         {voiceState === "listening" && (
           <View style={styles.stateBannerListening}>
-            <Text style={styles.stateTitleListening}>🎙️ Listening for "Help" or "Bachao"...</Text>
+            <Text style={styles.stateTitleListening}>
+              {voiceTriggerEngine.getEngineMode() === "speech_recognition"
+                ? '🎙️ Listening for "Help" or "Bachao"...'
+                : "🎙️ Android Voice Distress Mic Active"}
+            </Text>
+            <View style={styles.meterTrack}>
+              <View style={[styles.meterFill, { width: `${Math.max(4, audioLevel)}%` }]} />
+            </View>
             {liveTranscript ? (
-              <Text style={styles.transcriptText}>Heard: &quot;{liveTranscript}&quot;</Text>
+              <Text style={styles.transcriptText}>{liveTranscript}</Text>
             ) : (
-              <Text style={styles.transcriptSub}>Speak clearly near device microphone</Text>
+              <Text style={styles.transcriptSub}>Speak or shout clearly near device microphone</Text>
             )}
           </View>
         )}
 
         {voiceState === "detected" && (
           <View style={styles.stateBannerDetected}>
-            <Text style={styles.stateTitleDetected}>🚨 KEYWORD DETECTED!</Text>
+            <Text style={styles.stateTitleDetected}>🚨 VOICE DISTRESS DETECTED!</Text>
             <Text style={styles.stateSubDetected}>Triggering emergency voice SOS alert...</Text>
           </View>
         )}
@@ -180,25 +248,20 @@ export default function TriggersScreen() {
           </View>
         )}
 
-        {voiceState === "unavailable" && (
-          <View style={styles.stateBannerUnavailable}>
-            <Text style={styles.stateTitleUnavailable}>ℹ️ Speech Engine Unavailable / Simulator Mode</Text>
-            <View style={styles.manualVoiceRow}>
-              <TouchableOpacity
-                onPress={() => handleTriggerVoiceSOS("help")}
-                style={[styles.manualVoiceSimBtn, { flex: 1 }]}
-              >
-                <Text style={styles.manualVoiceSimText}>Test "Help" 🗣️</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => handleTriggerVoiceSOS("bachao")}
-                style={[styles.manualVoiceSimBtn, { flex: 1, backgroundColor: "#9d174d" }]}
-              >
-                <Text style={styles.manualVoiceSimText}>Test "Bachao" 🗣️</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
+        <View style={[styles.manualVoiceRow, { marginTop: 12 }]}>
+          <TouchableOpacity
+            onPress={() => void handleTriggerSensorSOS("voice_keyword", "help")}
+            style={[styles.manualVoiceSimBtn, { flex: 1 }]}
+          >
+            <Text style={styles.manualVoiceSimText}>Quick Trigger "Help" 🗣️</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => void handleTriggerSensorSOS("voice_keyword", "bachao")}
+            style={[styles.manualVoiceSimBtn, { flex: 1, backgroundColor: "#9d174d" }]}
+          >
+            <Text style={styles.manualVoiceSimText}>Quick Trigger "Bachao" 🗣️</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Siren Sound Test */}
@@ -257,6 +320,13 @@ const styles = StyleSheet.create({
   cardSub: { color: "#94a3b8", fontSize: 12, marginTop: 2 },
   stateBannerListening: { marginTop: 14, backgroundColor: "#064e3b", borderWidth: 1, borderColor: "#34d399", padding: 12, borderRadius: 12 },
   stateTitleListening: { color: "#d1fae5", fontWeight: "800", fontSize: 13 },
+  sensitivityRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12 },
+  sensitivityLabel: { color: "#94a3b8", fontSize: 12, fontWeight: "700" },
+  sensBtn: { backgroundColor: "#1e293b", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: "#334155" },
+  sensBtnActive: { backgroundColor: "#9d174d", borderColor: "#ec4899" },
+  sensBtnText: { color: "#f8fafc", fontSize: 11, fontWeight: "700" },
+  meterTrack: { height: 8, backgroundColor: "#022c22", borderRadius: 4, overflow: "hidden", marginTop: 8, marginBottom: 6 },
+  meterFill: { height: "100%", backgroundColor: "#34d399", borderRadius: 4 },
   transcriptText: { color: "#a7f3d0", fontSize: 12, marginTop: 4, fontStyle: "italic" },
   transcriptSub: { color: "#a7f3d0", fontSize: 11, marginTop: 2 },
   stateBannerDetected: { marginTop: 14, backgroundColor: "#450a0a", borderWidth: 1, borderColor: "#dc2626", padding: 12, borderRadius: 12 },

@@ -52,8 +52,27 @@ declare module 'expo-av' {
       unloadAsync(): Promise<any>;
       setIsLoopingAsync(isLooping: boolean): Promise<any>;
     }
+    export interface RecordingStatus {
+      isRecording: boolean;
+      metering?: number;
+      durationMillis?: number;
+    }
+    export type RecordingOptions = Record<string, any>;
+    export const RecordingOptionsPresets: {
+      HIGH_QUALITY: RecordingOptions;
+      LOW_QUALITY: RecordingOptions;
+    };
     export function requestPermissionsAsync(): Promise<{ status: string }>;
-    export class Recording {}
+    export function setAudioModeAsync(mode: Record<string, any>): Promise<void>;
+    export class Recording {
+      static createAsync(
+        options: RecordingOptions,
+        onRecordingStatusUpdate?: (status: RecordingStatus) => void,
+        updateIntervalMillis?: number
+      ): Promise<{ recording: Recording; status: RecordingStatus }>;
+      stopAndUnloadAsync(): Promise<any>;
+      getURI(): string | null;
+    }
   }
 }
 
