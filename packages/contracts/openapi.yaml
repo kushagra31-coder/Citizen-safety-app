@@ -748,6 +748,38 @@ paths:
         '401': { $ref: '#/components/responses/UnauthorizedError' }
         '404': { $ref: '#/components/responses/NotFoundError' }
 
+  /me:
+    get:
+      summary: Get the authenticated caller's profile
+      operationId: getMyProfile
+      tags: [Profile]
+      security: [{ BearerAuth: [] }]
+      responses:
+        '200':
+          description: Current user profile.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProfileResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+    patch:
+      summary: Update the authenticated caller's profile
+      operationId: updateMyProfile
+      tags: [Profile]
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProfileUpdateRequest' }
+      responses:
+        '200':
+          description: Updated user profile.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProfileResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '422': { $ref: '#/components/responses/BadRequestError' }
+
 components:
   securitySchemes:
     BearerAuth:
@@ -1324,6 +1356,24 @@ components:
           type: array
           items: { $ref: '#/components/schemas/DeviceResponse' }
 
+    ProfileUpdateRequest:
+      type: object
+      required: [display_name]
+      properties:
+        display_name: { type: string, minLength: 1, maxLength: 120 }
+        phone_number: { type: string, maxLength: 40, nullable: true }
+
+    ProfileResponse:
+      type: object
+      required: [id, display_name, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email, nullable: true }
+        display_name: { type: string }
+        phone_number: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
     GuardianRelationship:
       type: object
       required: [id, owner_id, guardian_id, priority, status]
@@ -1482,3 +1532,21 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/DeviceResponse' }
+
+    ProfileUpdateRequest:
+      type: object
+      required: [display_name]
+      properties:
+        display_name: { type: string, minLength: 1, maxLength: 120 }
+        phone_number: { type: string, maxLength: 40, nullable: true }
+
+    ProfileResponse:
+      type: object
+      required: [id, display_name, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email, nullable: true }
+        display_name: { type: string }
+        phone_number: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
