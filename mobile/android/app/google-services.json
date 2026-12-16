@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "119303262228",
+    "project_id": "citizen-safety-app-b50b9",
+    "storage_bucket": "citizen-safety-app-b50b9.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:119303262228:android:334276f1025184c1d5d701",
+        "android_client_info": {
+          "package_name": "com.sheildai.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBIVER53pTwCRO_JlS5rz4Y8dmcUdGoHTY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

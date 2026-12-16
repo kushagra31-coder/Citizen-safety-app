@@ -57,3 +57,7 @@ __pycache__/
 __pycache__/
 *.pyc
 *.db
+
+# Backend-only Firebase service account keys (NEVER commit)
+*firebase-adminsdk*.json
+fcm-service-account.json
