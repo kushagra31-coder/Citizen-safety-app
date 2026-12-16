@@ -1,4 +1,4 @@
-# SHEild AI 2.0 — Offline Map Verification & Real Android QA Report
+# Citizen Safety — Offline Map Verification & Real Android QA Report
 
 **Document ID**: `QA-OFFLINE-MAPS-PHASE4-001`  
 **Date**: October 30, 2026  
@@ -72,7 +72,7 @@ adb devices
 
 | Verification Item | Classification | Result & Technical Observations |
 | :--- | :---: | :--- |
-| **1. Launch SHEild AI application** | **[B] / [C]** | TypeScript and bundle verification pass cleanly (`tsc --noEmit` 0 errors). Web/Metro bundler stable. |
+| **1. Launch Citizen Safety application** | **[B] / [C]** | TypeScript and bundle verification pass cleanly (`tsc --noEmit` 0 errors). Web/Metro bundler stable. |
 | **2. Open Protection dashboard** | **[C]** | Navigation route `app/(tabs)/index.tsx` renders live safety radar and map trigger. |
 | **3. Open Offline Map Manager** | **[C]** | Accessible via `router.push('/offline-maps')` from dashboard header and map banner overlay. |
 | **4. Online Map Rendering** | **[B]** | Provider evaluation correctly generates valid URL for MapTiler / MapLibre demotiles with valid styles. |

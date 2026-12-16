@@ -64,7 +64,7 @@ export const AlertStatusTimeline: React.FC<AlertStatusTimelineProps> = ({
   return (
     <View style={[styles.container, styles.safeContainer]}>
       <Text style={styles.safeTitle}>🟢 Status: Protected & Safe</Text>
-      <Text style={styles.safeSub}>SHEild AI monitoring active</Text>
+      <Text style={styles.safeSub}>Citizen Safety monitoring active</Text>
     </View>
   );
 };

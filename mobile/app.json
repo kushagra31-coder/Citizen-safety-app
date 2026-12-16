@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "SHEild AI",
+    "name": "Citizen Safety",
     "slug": "sheild-ai-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -10,9 +10,9 @@
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "SHEild AI needs your location to broadcast it to your guardians during an emergency.",
-        "NSMicrophoneUsageDescription": "SHEild AI needs microphone access for the voice trigger keyword detection feature.",
-        "NSCameraUsageDescription": "SHEild AI needs camera access for emergency evidence recording during an SOS incident."
+        "NSLocationWhenInUseUsageDescription": "Citizen Safety needs your location to broadcast it to your guardians during an emergency.",
+        "NSMicrophoneUsageDescription": "Citizen Safety needs microphone access for the voice trigger keyword detection feature.",
+        "NSCameraUsageDescription": "Citizen Safety needs camera access for emergency evidence recording during an SOS incident."
       }
     },
     "android": {
@@ -44,13 +44,13 @@
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "SHEild AI needs location access to share your live coordinates with guardians during emergencies."
+          "locationAlwaysAndWhenInUsePermission": "Citizen Safety needs location access to share your live coordinates with guardians during emergencies."
         }
       ],
       [
         "expo-camera",
         {
-          "cameraPermission": "SHEild AI needs camera access for emergency video evidence capture."
+          "cameraPermission": "Citizen Safety needs camera access for emergency video evidence capture."
         }
       ],
       "@maplibre/maplibre-react-native"

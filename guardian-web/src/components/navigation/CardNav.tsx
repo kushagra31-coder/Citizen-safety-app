@@ -54,7 +54,7 @@ export const CardNav: React.FC<CardNavProps> = ({ activeRoute, onNavigate, theme
           tabIndex={0}
           role="button"
           onKeyDown={(e) => e.key === "Enter" && onNavigate("overview")}
-          aria-label="SHEild AI Guardian Dashboard Home"
+          aria-label="Citizen Safety Guardian Dashboard Home"
           style={{ display: "flex", alignItems: "center", gap: "12px", cursor: "pointer" }}
         >
           <div style={{ width: "40px", height: "40px", borderRadius: "10px", backgroundColor: "var(--color-primary-container)", display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -62,7 +62,7 @@ export const CardNav: React.FC<CardNavProps> = ({ activeRoute, onNavigate, theme
           </div>
           <div>
             <h1 style={{ fontSize: "20px", fontWeight: 700, color: "var(--color-text-primary)", lineHeight: 1.2 }}>
-              SHEild AI
+              Citizen Safety
             </h1>
             <span style={{ fontSize: "11px", color: "var(--color-text-muted)", letterSpacing: "0.5px", textTransform: "uppercase" }}>
               Guardian Portal

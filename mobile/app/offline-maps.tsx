@@ -144,8 +144,8 @@ export default function OfflineMapsScreen() {
             <Text style={styles.cardTitle}>{mapConfig.providerName}</Text>
             <Text style={styles.cardSub}>
               {mapConfig.isProductionProvider
-                ? "Licensed for mobile offline vector caching. Street-level zoom (12–15)."
-                : "Fallback demo style (maxzoom 6). To enable street-level offline tiles, configure EXPO_PUBLIC_MAP_API_KEY in .env."}
+                ? "Street-level vector tiles enabled (zoom 12–15+) for online & offline map caching."
+                : "Fallback demo style (maxzoom 6). Configure OpenFreeMap or EXPO_PUBLIC_MAP_API_KEY in .env."}
             </Text>
           </View>
           <View style={mapConfig.isProductionProvider ? styles.badgeReady : styles.badgeWarning}>

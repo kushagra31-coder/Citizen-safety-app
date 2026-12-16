@@ -210,7 +210,7 @@ export function App() {
             gap: "14px",
           }}
         >
-          <h1 style={{ fontSize: "22px", fontWeight: 800 }}>SHEild AI Guardian Portal</h1>
+          <h1 style={{ fontSize: "22px", fontWeight: 800 }}>Citizen Safety Guardian Portal</h1>
           <p style={{ fontSize: "13px", color: "var(--color-text-secondary)" }}>
             Sign in with your guardian account to view linked users' live emergency locations.
           </p>

@@ -1,7 +1,7 @@
-# SHEild AI 2.0 — Dev 1 Mobile Testing & Validation Runbook
+# Citizen Safety — Dev 1 Mobile Testing & Validation Runbook
 
 ## Overview
-This runbook defines the physical Android device testing procedures, verification matrices, and environment configuration owned by **Dev 1 (Mobile & Android)** for the SHEild AI 2.0 Expo React Native application.
+This runbook defines the physical Android device testing procedures, verification matrices, and environment configuration owned by **Dev 1 (Mobile & Android)** for the Citizen Safety Expo React Native application.
 
 ---
 
@@ -68,7 +68,7 @@ npx expo-doctor
 
 ### 4. Location Permission Denied Handling
 - **Procedure**:
-  1. On Android prompt: *"Allow SHEild AI to access this device's location?"*, select **Deny**.
+  1. On Android prompt: *"Allow Citizen Safety to access this device's location?"*, select **Deny**.
   2. Trigger Manual SOS.
 - **Expected Outcome**:
   - App does NOT crash.

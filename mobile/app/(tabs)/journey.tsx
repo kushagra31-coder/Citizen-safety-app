@@ -13,8 +13,9 @@ import { useRouter } from "expo-router";
 import * as Location from "expo-location";
 import { createJourneyAPI, fetchJourneysAPI, checkInJourneyAPI, completeJourneyAPI, cancelJourneyAPI } from "../../src/services/api";
 import { SafetyMap } from "../../src/components/SafetyMap";
-import { safetyRadarService, SafeRouteOption, DEFAULT_CROWD_ZONES } from "../../src/services/safety-radar";
+import { safetyRadarService, SafeRouteOption } from "../../src/services/safety-radar";
 import { emergencyContactsService, EmergencyContact } from "../../src/services/emergency-contacts";
+import { locationTrailService, TrailPoint } from "../../src/services/location-trail";
 
 export default function JourneyScreen() {
   const router = useRouter();
@@ -22,6 +23,7 @@ export default function JourneyScreen() {
   const [etaMinutes, setEtaMinutes] = useState("25");
   const [selectedGuardian, setSelectedGuardian] = useState<string>("Bhagyesh Bro");
   const [contacts, setContacts] = useState<EmergencyContact[]>([]);
+  const [locationTrail, setLocationTrail] = useState<TrailPoint[]>([]);
   const [journeys, setJourneys] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
@@ -43,15 +45,22 @@ export default function JourneyScreen() {
 
   useEffect(() => {
     loadJourneys();
-    emergencyContactsService.getContacts().then((list) => {
+    const unsubContacts = emergencyContactsService.subscribe((list) => {
       setContacts(list);
       if (list.length > 0) {
-        setSelectedGuardian(list[0].name);
+        setSelectedGuardian((prev) =>
+          list.some((c) => `${c.name} (${c.phone})` === prev) ? prev : `${list[0].name} (${list[0].phone})`
+        );
       }
     });
+    const unsubTrail = locationTrailService.subscribe(setLocationTrail);
     Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced })
       .then((loc) => setLocation(loc.coords))
       .catch(() => {});
+    return () => {
+      unsubContacts();
+      unsubTrail();
+    };
   }, []);
 
   const routeOptions: SafeRouteOption[] = safetyRadarService.getSafeRouteOptions(
@@ -132,9 +141,7 @@ export default function JourneyScreen() {
         <SafetyMap
           latitude={location?.latitude}
           longitude={location?.longitude}
-          crowdZones={DEFAULT_CROWD_ZONES}
-          showRoute={true}
-          routeType={routeType}
+          locationTrail={locationTrail}
           height={240}
           onOpenMapManager={() => router.push("/offline-maps" as any)}
         />

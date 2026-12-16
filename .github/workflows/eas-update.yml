@@ -1,0 +1,41 @@
+name: EAS Update (OTA to Preview APK)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "mobile/**"
+  workflow_dispatch:
+
+jobs:
+  ota_update:
+    name: Publish EAS OTA Update (preview)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Setup Expo & EAS CLI
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: 27.2.0
+          packager: npm
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install mobile dependencies
+        run: npm ci
+
+      - name: Publish update to preview channel
+        run: eas update --branch preview --message "${{ github.event.head_commit.message }}" --non-interactive

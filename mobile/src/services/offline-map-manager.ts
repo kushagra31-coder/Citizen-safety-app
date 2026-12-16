@@ -1,11 +1,16 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Platform } from "react-native";
-import {
-  OfflineManager,
+import type {
   OfflinePack,
-  type OfflinePackStatus,
-  type LngLatBounds,
+  OfflinePackStatus,
+  LngLatBounds,
 } from "@maplibre/maplibre-react-native";
+
+async function getNativeOfflineManager() {
+  if (Platform.OS === "web") return null;
+  const mod = await import("@maplibre/maplibre-react-native");
+  return mod.OfflineManager;
+}
 
 export interface OfflineRegionMeta {
   id: string; // Unique ID (UUID from MapLibre or predefined ID)
@@ -42,10 +47,11 @@ export function getEffectiveMapConfig(): OfflineMapProviderConfig {
   const customUrl = process.env.EXPO_PUBLIC_MAP_STYLE_URL?.trim();
   const apiKey = process.env.EXPO_PUBLIC_MAP_API_KEY?.trim();
 
-  let styleUrl = "https://demotiles.maplibre.org/style.json";
-  let providerName = "MapLibre Demotiles (Fallback - MaxZoom 6)";
-  let isProductionProvider = false;
-  let attribution = "© OpenStreetMap contributors, © MapLibre";
+  // Default to OpenFreeMap Liberty (full street-level OpenStreetMap vector tiles, zero API key required)
+  let styleUrl = "https://tiles.openfreemap.org/styles/liberty";
+  let providerName = "OpenFreeMap Liberty (Street Vector - Free)";
+  let isProductionProvider = true;
+  let attribution = "© OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors";
 
   if (customUrl) {
     styleUrl = customUrl;
@@ -66,6 +72,10 @@ export function getEffectiveMapConfig(): OfflineMapProviderConfig {
     providerName = "Stadia Maps";
     isProductionProvider = true;
     attribution = "© Stadia Maps, © OpenMapTiles, © OpenStreetMap contributors";
+  } else if (styleUrl.includes("openfreemap.org")) {
+    providerName = "OpenFreeMap Liberty (Street Vector - Free)";
+    isProductionProvider = true;
+    attribution = "© OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors";
   } else if (styleUrl.includes("demotiles.maplibre.org")) {
     providerName = "MapLibre Demotiles (Fallback - MaxZoom 6)";
     isProductionProvider = false;
@@ -176,6 +186,8 @@ class OfflineMapManager {
     // Reconcile with native MapLibre database if running on native
     if (Platform.OS !== "web") {
       try {
+        const OfflineManager = await getNativeOfflineManager();
+        if (!OfflineManager) throw new Error("OfflineManager unavailable");
         const packs = await OfflineManager.getPacks();
         const matchedRegionIds = new Set<string>();
 
@@ -356,6 +368,11 @@ class OfflineMapManager {
         if (cb) cb(failedMeta);
       };
 
+      const OfflineManager = await getNativeOfflineManager();
+      if (!OfflineManager) {
+        throw new Error("MapLibre OfflineManager unavailable on this platform");
+      }
+
       try {
         OfflineManager.setTileCountLimit(15000);
         OfflineManager.setProgressEventThrottle(250);
@@ -409,7 +426,10 @@ class OfflineMapManager {
     if (pack) {
       try {
         await pack.pause();
-        await OfflineManager.deletePack(pack.id);
+        const OfflineManager = await getNativeOfflineManager();
+        if (OfflineManager) {
+          await OfflineManager.deletePack(pack.id);
+        }
       } catch (e) {
         console.warn("Could not cancel pack:", e);
       }
@@ -438,10 +458,11 @@ class OfflineMapManager {
 
     if (Platform.OS !== "web") {
       try {
-        const packs = await OfflineManager.getPacks();
+        const OfflineManager = await getNativeOfflineManager();
+        const packs = OfflineManager ? await OfflineManager.getPacks() : [];
         for (const p of packs) {
           if (p.id === regionId || (p.metadata?.id as string) === regionId || (p.metadata?.name as string) === regionId) {
-            await OfflineManager.deletePack(p.id);
+            await OfflineManager?.deletePack(p.id);
           }
         }
       } catch (err) {

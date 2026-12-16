@@ -75,7 +75,7 @@ def health_live():
     """
     Process health, no secrets.
     """
-    return {"status": "ok", "message": "SHEild AI backend is alive"}
+    return {"status": "ok", "message": "Citizen Safety backend is alive"}
 
 @app.get(f"{settings.API_V1_STR}/health/ready", response_model=HealthResponse, tags=["Health"])
 def health_ready():

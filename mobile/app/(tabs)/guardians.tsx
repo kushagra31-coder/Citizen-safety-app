@@ -65,7 +65,9 @@ export default function GuardiansScreen() {
   };
 
   useEffect(() => {
+    const unsubscribe = emergencyContactsService.subscribe(setContacts);
     loadGuardians();
+    return unsubscribe;
   }, []);
 
   const openAddModal = () => {
@@ -113,7 +115,7 @@ export default function GuardiansScreen() {
       setInviteUrl(res.invite_url);
       Alert.alert("Invite Link Generated", `Share with your guardian:\n${res.invite_url}`);
     } else {
-      const mockUrl = "https://sheild.ai/invite/g_7718a";
+      const mockUrl = "https://citizensafety.app/invite/g_7718a";
       setInviteUrl(mockUrl);
       Alert.alert("Add Trusted Guardian", `Share invite link:\n${mockUrl}`);
     }
@@ -134,18 +136,18 @@ export default function GuardiansScreen() {
   };
 
   const handleTestWhatsApp = async (contact: EmergencyContact) => {
-    const msg = `🛡️ SHEild AI Test Alert: ${contact.name}, you are registered as my trusted emergency contact.`;
+    const msg = `🛡️ Citizen Safety Test Alert: ${contact.name}, you are registered as my trusted emergency contact.`;
     await sendWhatsAppToPhone(contact.phone, msg);
   };
 
   const handleTestSMS = async (contact: EmergencyContact) => {
-    const msg = `🛡️ SHEild AI Test SMS: ${contact.name}, you are registered as my trusted emergency contact.`;
+    const msg = `🛡️ Citizen Safety Test SMS: ${contact.name}, you are registered as my trusted emergency contact.`;
     await sendSMSToPhones([contact.phone], msg);
   };
 
   const handleBroadcastSMSAll = async () => {
     const phones = contacts.map((c) => c.phone);
-    const msg = `🛡️ SHEild AI Network Check: Confirming emergency SMS reachability for trusted contacts.`;
+    const msg = `🛡️ Citizen Safety Network Check: Confirming emergency SMS reachability for trusted contacts.`;
     await sendSMSToPhones(phones, msg);
   };
 

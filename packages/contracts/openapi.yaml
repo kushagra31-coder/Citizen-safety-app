@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
-  title: SHEild AI 2.0 API Contract
+  title: Citizen Safety API Contract
   version: 0.1.0-mvp
   description: |
-    SHEild AI 2.0 Phase 1 MVP Contract (Women-focused safety MVP).
+    Citizen Safety Phase 1 MVP Contract (Citizen safety MVP).
     
     Architectural & Safety Guarantees:
     - Base URL: /api/v1
@@ -32,7 +32,7 @@ paths:
                 $ref: '#/components/schemas/HealthResponse'
               example:
                 status: "ok"
-                message: "SHEild AI backend is alive"
+                message: "Citizen Safety backend is alive"
 
   /health/ready:
     get:
@@ -798,7 +798,7 @@ components:
           example: "ok"
         message:
           type: string
-          example: "SHEild AI backend is alive"
+          example: "Citizen Safety backend is alive"
 
     LocationPayload:
       type: object

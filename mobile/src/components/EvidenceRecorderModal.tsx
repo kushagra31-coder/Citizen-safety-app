@@ -61,8 +61,8 @@ export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
   };
 
   const handleShareLiveEvidence = async () => {
-    const liveTrackingUrl = `https://sheild.ai/track/${incidentId || "live-demo"}`;
-    const shareMessage = `🚨 SHEild AI Emergency Evidence Broadcast!\n📍 Location: https://maps.google.com/?q=${latitude},${longitude}\n🔗 Live Guardian Stream: ${liveTrackingUrl}\n⏱️ Stamped: ${new Date().toLocaleTimeString()} - Video evidence recording active.`;
+    const liveTrackingUrl = `https://citizensafety.app/track/${incidentId || "live-demo"}`;
+    const shareMessage = `🚨 Citizen Safety Emergency Evidence Broadcast!\n📍 Location: https://maps.google.com/?q=${latitude},${longitude}\n🔗 Live Guardian Stream: ${liveTrackingUrl}\n⏱️ Stamped: ${new Date().toLocaleTimeString()} - Video evidence recording active.`;
 
     try {
       if (Platform.OS === "web") {
@@ -126,7 +126,7 @@ export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
 
           {/* Watermark Overlay (bSafe Stamped GPS Evidence) */}
           <View style={styles.watermarkOverlay}>
-            <Text style={styles.watermarkTitle}>SHEILD AI • SECURE EVIDENCE LOCKER</Text>
+            <Text style={styles.watermarkTitle}>CITIZEN SAFETY • SECURE EVIDENCE LOCKER</Text>
             <Text style={styles.watermarkGPS}>
               GPS: {latitude.toFixed(5)}°N, {longitude.toFixed(5)}°E
             </Text>

@@ -9,6 +9,8 @@ import {
   Share,
   Platform,
   ScrollView,
+  TextInput,
+  Alert,
 } from "react-native";
 import {
   emergencyContactsService,
@@ -17,6 +19,7 @@ import {
   sendWhatsAppToPhone,
   sendSMSToPhones,
 } from "../services/emergency-contacts";
+import { TrailPoint, calculateTrailDistanceKm } from "../services/location-trail";
 
 interface LiveShareModalProps {
   visible: boolean;
@@ -25,6 +28,7 @@ interface LiveShareModalProps {
   longitude: number;
   incidentId?: string;
   isSosActive?: boolean;
+  locationTrail?: TrailPoint[];
 }
 
 export const LiveShareModal: React.FC<LiveShareModalProps> = ({
@@ -34,22 +38,38 @@ export const LiveShareModal: React.FC<LiveShareModalProps> = ({
   longitude,
   incidentId,
   isSosActive = false,
+  locationTrail = [],
 }) => {
   const [copied, setCopied] = useState(false);
   const [contacts, setContacts] = useState<EmergencyContact[]>([]);
-  const liveUrl = `https://sheild.ai/track/${incidentId || "live-safe"}`;
+  const [editingContactId, setEditingContactId] = useState<string | null>(null);
+  const [addingContact, setAddingContact] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const liveUrl = `https://citizensafety.app/track/${incidentId || "live-safe"}`;
+
+  useEffect(() => {
+    const unsubscribe = emergencyContactsService.subscribe(setContacts);
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     if (visible) {
       emergencyContactsService.getContacts().then(setContacts);
+    } else {
+      setEditingContactId(null);
+      setAddingContact(false);
     }
   }, [visible]);
+
+  const trailDistanceKm = calculateTrailDistanceKm(locationTrail);
 
   const shareText = buildSOSBroadcastMessage({
     latitude,
     longitude,
     incidentId,
     isSosActive,
+    locationTrail,
   });
 
   const handleWhatsAppContact = async (contact: EmergencyContact) => {
@@ -78,6 +98,41 @@ export const LiveShareModal: React.FC<LiveShareModalProps> = ({
     await sendSMSToPhones([contact.phone], shareText);
   };
 
+  const startInlineEdit = (c: EmergencyContact) => {
+    setAddingContact(false);
+    setEditingContactId(c.id);
+    setEditName(c.name);
+    setEditPhone(c.phone);
+  };
+
+  const startInlineAdd = () => {
+    setEditingContactId(null);
+    setAddingContact(true);
+    setEditName("");
+    setEditPhone("");
+  };
+
+  const saveInlineContact = async () => {
+    try {
+      if (editingContactId) {
+        await emergencyContactsService.updateContact(editingContactId, {
+          name: editName,
+          phone: editPhone,
+        });
+        setEditingContactId(null);
+      } else if (addingContact) {
+        await emergencyContactsService.addContact({
+          name: editName,
+          phone: editPhone,
+          relation: "Emergency Contact",
+        });
+        setAddingContact(false);
+      }
+    } catch (err: any) {
+      Alert.alert("Invalid Contact", err?.message || "Enter a valid name and phone number.");
+    }
+  };
+
   const handleCopy = async () => {
     setCopied(true);
     if (Platform.OS === "web" && typeof navigator !== "undefined" && navigator.clipboard) {
@@ -97,9 +152,9 @@ export const LiveShareModal: React.FC<LiveShareModalProps> = ({
               <Text style={styles.shieldIcon}>📡</Text>
               <View>
                 <Text style={styles.title}>
-                  {isSosActive ? "🚨 SOS WhatsApp & SMS Alert" : "Live Guardian Sharing"}
+                  {isSosActive ? "🚨 SOS Location & Trace Alert" : "Send Location & Travelled Trace"}
                 </Text>
-                <Text style={styles.sub}>Direct WhatsApp & SMS to Real Contacts</Text>
+                <Text style={styles.sub}>Real-Time Editable Contacts • WhatsApp & SMS</Text>
               </View>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -107,27 +162,20 @@ export const LiveShareModal: React.FC<LiveShareModalProps> = ({
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={{ maxHeight: 480 }} showsVerticalScrollIndicator={false}>
-            {/* Link Box */}
-            <View style={styles.linkBox}>
-              <Text style={styles.linkLabel}>PROTECTED LIVE LINK</Text>
-              <Text style={styles.linkText} numberOfLines={1}>
-                {liveUrl}
-              </Text>
-              <TouchableOpacity onPress={handleCopy} style={styles.copyBtn}>
-                <Text style={styles.copyBtnText}>{copied ? "✓ Copied" : "Copy / Share Link"}</Text>
-              </TouchableOpacity>
-            </View>
-
+          <ScrollView style={{ maxHeight: 500 }} showsVerticalScrollIndicator={false}>
             {/* Real-time stats */}
             <View style={styles.statsRow}>
               <View style={styles.statItem}>
-                <Text style={styles.statLabel}>LATITUDE</Text>
-                <Text style={styles.statVal}>{latitude.toFixed(4)}°N</Text>
+                <Text style={styles.statLabel}>COORDINATES</Text>
+                <Text style={styles.statVal}>
+                  {latitude.toFixed(4)}, {longitude.toFixed(4)}
+                </Text>
               </View>
               <View style={styles.statItem}>
-                <Text style={styles.statLabel}>LONGITUDE</Text>
-                <Text style={styles.statVal}>{longitude.toFixed(4)}°E</Text>
+                <Text style={styles.statLabel}>TRACE</Text>
+                <Text style={[styles.statVal, { color: "#38bdf8" }]}>
+                  {trailDistanceKm.toFixed(2)} km ({locationTrail.length})
+                </Text>
               </View>
               <View style={styles.statItem}>
                 <Text style={styles.statLabel}>CONTACTS</Text>
@@ -136,7 +184,7 @@ export const LiveShareModal: React.FC<LiveShareModalProps> = ({
             </View>
 
             {/* Fast Broadcast Buttons */}
-            <Text style={styles.actionsHeader}>INSTANT BROADCAST TO SAVED CONTACTS</Text>
+            <Text style={styles.actionsHeader}>SEND LIVE LOCATION + TRACE TO CONTACTS</Text>
             <View style={styles.btnRow}>
               <TouchableOpacity onPress={handleSMSAll} style={[styles.shareBtn, styles.smsBtn]}>
                 <Text style={styles.btnIcon}>✉️</Text>
@@ -153,27 +201,66 @@ export const LiveShareModal: React.FC<LiveShareModalProps> = ({
                 </Text>
               </TouchableOpacity>
 
-              <TouchableOpacity
-                onPress={() => Share.share({ message: shareText })}
-                style={[styles.shareBtn, styles.moreBtn]}
-              >
+              <TouchableOpacity onPress={handleCopy} style={[styles.shareBtn, styles.moreBtn]}>
                 <Text style={styles.btnIcon}>🔗</Text>
-                <Text style={styles.shareBtnText}>Share</Text>
+                <Text style={styles.shareBtnText}>{copied ? "Copied" : "Share"}</Text>
               </TouchableOpacity>
             </View>
 
-            {/* Real Saved Emergency Contacts with 1-Tap WhatsApp & SMS */}
+            {/* Real Saved Emergency Contacts with Real-Time Edit + 1-Tap WhatsApp & SMS */}
             <View style={styles.guardianStatusBox}>
               <View style={styles.guardianBoxHeader}>
-                <Text style={styles.guardianStatusTitle}>Trusted Contacts (Direct Send)</Text>
-                <TouchableOpacity onPress={handleWhatsAppPicker}>
-                  <Text style={styles.waAnyText}>WhatsApp Picker ↗</Text>
-                </TouchableOpacity>
+                <Text style={styles.guardianStatusTitle}>Trusted Contacts (Real-Time)</Text>
+                <View style={{ flexDirection: "row", gap: 12 }}>
+                  <TouchableOpacity onPress={startInlineAdd}>
+                    <Text style={styles.addInlineText}>+ Add</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={handleWhatsAppPicker}>
+                    <Text style={styles.waAnyText}>WA Picker ↗</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
+
+              {(addingContact || editingContactId) && (
+                <View style={styles.inlineEditBox}>
+                  <Text style={styles.inlineEditTitle}>
+                    {editingContactId ? "Update Contact Number" : "Add New Contact"}
+                  </Text>
+                  <TextInput
+                    style={styles.inlineInput}
+                    value={editName}
+                    onChangeText={setEditName}
+                    placeholder="Contact name"
+                    placeholderTextColor="#64748b"
+                  />
+                  <TextInput
+                    style={styles.inlineInput}
+                    value={editPhone}
+                    onChangeText={setEditPhone}
+                    placeholder="Phone (e.g. 9302266309 or +91...)"
+                    placeholderTextColor="#64748b"
+                    keyboardType="phone-pad"
+                  />
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    <TouchableOpacity
+                      onPress={() => {
+                        setEditingContactId(null);
+                        setAddingContact(false);
+                      }}
+                      style={styles.inlineCancelBtn}
+                    >
+                      <Text style={styles.inlineCancelText}>Cancel</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={saveInlineContact} style={styles.inlineSaveBtn}>
+                      <Text style={styles.inlineSaveText}>Save Real Time</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
 
               {contacts.length === 0 ? (
                 <Text style={styles.emptyContactText}>
-                  No contacts saved. Add your number & guardians in the Guardians tab.
+                  No contacts saved. Tap "+ Add" above to add a phone number.
                 </Text>
               ) : (
                 contacts.map((c) => (
@@ -187,6 +274,12 @@ export const LiveShareModal: React.FC<LiveShareModalProps> = ({
                       </Text>
                     </View>
                     <View style={styles.rowActions}>
+                      <TouchableOpacity
+                        onPress={() => startInlineEdit(c)}
+                        style={styles.miniEditBtn}
+                      >
+                        <Text style={styles.miniEditText}>✏️</Text>
+                      </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => handleWhatsAppContact(c)}
                         style={styles.miniWaBtn}
@@ -232,7 +325,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 16,
+    marginBottom: 14,
   },
   headerLeft: {
     flexDirection: "row",
@@ -245,7 +338,7 @@ const styles = StyleSheet.create({
   },
   title: {
     color: "#FFFFFF",
-    fontSize: 17,
+    fontSize: 16,
     fontWeight: "900",
   },
   sub: {
@@ -261,45 +354,13 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: "700",
   },
-  linkBox: {
-    backgroundColor: "#080d1a",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 14,
-  },
-  linkLabel: {
-    color: "#ec4899",
-    fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 0.5,
-    marginBottom: 4,
-  },
-  linkText: {
-    color: "#f8fafc",
-    fontSize: 13,
-    marginBottom: 10,
-  },
-  copyBtn: {
-    alignSelf: "flex-start",
-    backgroundColor: "#1e293b",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  copyBtnText: {
-    color: "#38bdf8",
-    fontSize: 11,
-    fontWeight: "800",
-  },
   statsRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     backgroundColor: "#090e1d",
     padding: 12,
     borderRadius: 12,
-    marginBottom: 16,
+    marginBottom: 14,
     borderWidth: 1,
     borderColor: "#1e293b",
   },
@@ -308,12 +369,12 @@ const styles = StyleSheet.create({
   },
   statLabel: {
     color: "#64748b",
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: "800",
   },
   statVal: {
     color: "#FFFFFF",
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: "800",
     marginTop: 2,
   },
@@ -327,7 +388,7 @@ const styles = StyleSheet.create({
   btnRow: {
     flexDirection: "row",
     gap: 8,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   shareBtn: {
     flex: 1,
@@ -373,10 +434,63 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "800",
   },
+  addInlineText: {
+    color: "#f472b6",
+    fontSize: 11,
+    fontWeight: "800",
+  },
   waAnyText: {
     color: "#34d399",
     fontSize: 11,
     fontWeight: "700",
+  },
+  inlineEditBox: {
+    backgroundColor: "#0d1527",
+    borderWidth: 1,
+    borderColor: "#be185d",
+    borderRadius: 12,
+    padding: 10,
+    marginBottom: 10,
+    gap: 8,
+  },
+  inlineEditTitle: {
+    color: "#f9a8d4",
+    fontSize: 11,
+    fontWeight: "800",
+  },
+  inlineInput: {
+    backgroundColor: "#080d1a",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    color: "#ffffff",
+    fontSize: 13,
+  },
+  inlineCancelBtn: {
+    flex: 1,
+    backgroundColor: "#1e293b",
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: "center",
+  },
+  inlineCancelText: {
+    color: "#cbd5e1",
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  inlineSaveBtn: {
+    flex: 1,
+    backgroundColor: "#be185d",
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: "center",
+  },
+  inlineSaveText: {
+    color: "#ffffff",
+    fontSize: 12,
+    fontWeight: "800",
   },
   emptyContactText: {
     color: "#64748b",
@@ -403,17 +517,27 @@ const styles = StyleSheet.create({
   },
   rowActions: {
     flexDirection: "row",
-    gap: 6,
+    gap: 5,
+    alignItems: "center",
+  },
+  miniEditBtn: {
+    backgroundColor: "#1e293b",
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  miniEditText: {
+    fontSize: 11,
   },
   miniWaBtn: {
     backgroundColor: "#15803d",
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 8,
   },
   miniSmsBtn: {
     backgroundColor: "#0369a1",
-    paddingHorizontal: 10,
+    paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 8,
   },

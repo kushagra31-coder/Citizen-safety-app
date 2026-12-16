@@ -4,7 +4,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "SHEild AI 2.0"
+    PROJECT_NAME: str = "Citizen Safety"
     API_V1_STR: str = "/api/v1"
     
     # Supabase config

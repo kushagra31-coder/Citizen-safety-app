@@ -15,73 +15,35 @@ import {
 import { useRouter } from "expo-router";
 import * as Location from "expo-location";
 import { Audio } from "expo-av";
-import {
-  createIncidentAPI,
-  fetchIncidentAPI,
-  fetchIncidentsHistoryAPI,
-  fetchLiveLocationStatusAPI,
-  resolveIncidentAPI,
-  setLiveSharingAPI,
-  IncidentResponse,
-} from "../../src/services/api";
-import {
-  buildLiveLocationPayload,
-  ensureForegroundLocationReady,
-  fetchBestInitialPosition,
-  LIVE_WATCH_DISTANCE_M,
-  LIVE_WATCH_INTERVAL_MS,
-  liveLocationController,
-  LocationPermissionIssue,
-  LOW_ACCURACY_THRESHOLD_M,
-  shouldCollectLocation,
-} from "../../src/services/live-location";
+import { createIncidentAPI, fetchIncidentAPI, resolveIncidentAPI, sendLocationAPI, IncidentResponse } from "../../src/services/api";
 import { offlineOutbox } from "../../src/services/offline-outbox";
 import { shakeDetector } from "../../src/services/shake-detector";
 import { useAuth } from "../../src/context/AuthContext";
 import { SafetyMap } from "../../src/components/SafetyMap";
 import { EvidenceRecorderModal } from "../../src/components/EvidenceRecorderModal";
 import { LiveShareModal } from "../../src/components/LiveShareModal";
-import { ReportHazardModal } from "../../src/components/ReportHazardModal";
 import { generateSecureUUID } from "../../src/utils/uuid";
 import {
   emergencyContactsService,
   EmergencyContact,
   buildSOSBroadcastMessage,
-  sendWhatsAppToPhone,
   sendSMSToPhones,
 } from "../../src/services/emergency-contacts";
-import {
-  safetyRadarService,
-  AreaSafetyScore,
-  CrowdZone,
-  SafetyHazardReport,
-  DEFAULT_CROWD_ZONES
-} from "../../src/services/safety-radar";
+import { locationTrailService, TrailPoint } from "../../src/services/location-trail";
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { user, session, signOut } = useAuth();
+  const { user, signOut } = useAuth();
   const userDisplayName = user?.user_metadata?.display_name || user?.email?.split("@")[0] || "User";
   const [location, setLocation] = useState<{ latitude: number; longitude: number; accuracy?: number | null } | null>(null);
   const [activeIncident, setActiveIncident] = useState<IncidentResponse | null>(null);
   const activeIncidentRef = useRef<IncidentResponse | null>(null);
-  const [shareLocationEnabled, setShareLocationEnabled] = useState(false);
-  const [locationIssue, setLocationIssue] = useState<{ reason: LocationPermissionIssue; message: string } | null>(null);
-  const [isLastKnownFix, setIsLastKnownFix] = useState(false);
-  const [hasPendingLiveFix, setHasPendingLiveFix] = useState(false);
-  const [lastLiveSentAt, setLastLiveSentAt] = useState<string | null>(null);
-  const watchSubRef = useRef<Location.LocationSubscription | null>(null);
-  const noInternetRef = useRef(false);
-  const gpsActiveRef = useRef(true);
 
-  // Safetipin & bSafe Modals & Data
+  // Modals & Live Travel Data
   const [showEvidenceModal, setShowEvidenceModal] = useState(false);
   const [showLiveShareModal, setShowLiveShareModal] = useState(false);
-  const [showReportHazardModal, setShowReportHazardModal] = useState(false);
-  const [crowdZones, setCrowdZones] = useState<CrowdZone[]>(DEFAULT_CROWD_ZONES);
-  const [hazards, setHazards] = useState<SafetyHazardReport[]>([]);
-  const [safetyScore, setSafetyScore] = useState<AreaSafetyScore | null>(null);
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
+  const [locationTrail, setLocationTrail] = useState<TrailPoint[]>([]);
 
   // Developer Failure State Simulators
   const [noInternet, setNoInternet] = useState(false);
@@ -102,60 +64,21 @@ export default function HomeScreen() {
   const isSosFiringRef = useRef(false);
 
   useEffect(() => {
-    noInternetRef.current = noInternet;
-  }, [noInternet]);
-
-  useEffect(() => {
-    gpsActiveRef.current = gpsActive;
-  }, [gpsActive]);
-
-  useEffect(() => {
-    activeIncidentRef.current = activeIncident;
-  }, [activeIncident]);
-
-  // Do NOT collect GPS on mount when both SOS and normal toggle are OFF.
-  useEffect(() => {
     setupAccelerometer();
 
+    // Initialize & load persistent offline outbox
     const initOutbox = async () => {
       const pending = await offlineOutbox.getPending();
       setPendingOutboxCount(pending.length);
-      const pendingFix = await liveLocationController.loadPendingFix();
-      setHasPendingLiveFix(Boolean(pendingFix));
     };
     initOutbox();
 
-    // Recover any active backend SOS or sharing toggle state on launch (real sessions only).
-    const recoverSessionState = async () => {
-      const token = session?.access_token;
-      if (!token || token === "mock-demo-access-token") return;
-      const list = await fetchIncidentsHistoryAPI();
-      const active = list.find((inc) => inc.status === "active" || inc.status === "acknowledged");
-      if (active) {
-        setActiveIncident(active);
-        activeIncidentRef.current = active;
-        return;
-      }
-      const liveStatus = await fetchLiveLocationStatusAPI();
-      if (liveStatus?.is_sharing && liveStatus.mode === "normal") {
-        setShareLocationEnabled(true);
-      }
-    };
-    recoverSessionState();
-
-    // Initialize Safetipin community hazards & area safety score
-    const initRadar = async () => {
-      const hz = await safetyRadarService.getCommunityHazards();
-      setHazards(hz);
-    };
-    initRadar();
-    emergencyContactsService.getContacts().then(setEmergencyContacts);
+    const unsubContacts = emergencyContactsService.subscribe(setEmergencyContacts);
+    const unsubTrail = locationTrailService.subscribe(setLocationTrail);
 
     return () => {
-      if (watchSubRef.current) {
-        watchSubRef.current.remove();
-        watchSubRef.current = null;
-      }
+      unsubContacts();
+      unsubTrail();
       if (soundRef.current) {
         soundRef.current.unloadAsync();
       }
@@ -164,19 +87,66 @@ export default function HomeScreen() {
     };
   }, []);
 
-  // Sync outbox and newest live fix whenever connectivity is restored
+  // Watch live GPS movement and trace travelled path whenever gpsActive is enabled
+  useEffect(() => {
+    let subscription: Location.LocationSubscription | null = null;
+    let isMounted = true;
+
+    const startWatching = async () => {
+      if (!gpsActive) return;
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== "granted" || !isMounted) return;
+
+        const initial = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.High,
+        });
+        if (initial?.coords && isMounted) {
+          setLocation(initial.coords);
+          locationTrailService.addPoint({
+            latitude: initial.coords.latitude,
+            longitude: initial.coords.longitude,
+            accuracy: initial.coords.accuracy,
+          });
+        }
+
+        subscription = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.High,
+            distanceInterval: 8,
+            timeInterval: 4000,
+          },
+          (pos) => {
+            if (!isMounted || !pos?.coords) return;
+            setLocation(pos.coords);
+            locationTrailService.addPoint({
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracy: pos.coords.accuracy,
+            });
+          }
+        );
+      } catch (e) {
+        console.log("Location watcher unavailable");
+      }
+    };
+
+    startWatching();
+    return () => {
+      isMounted = false;
+      if (subscription) {
+        subscription.remove();
+      }
+    };
+  }, [gpsActive]);
+
+  // Sync outbox whenever connectivity is restored (noInternet toggled off)
   useEffect(() => {
     const handleReconnectionSync = async () => {
       if (!noInternet) {
         const { synced } = await offlineOutbox.sync();
         if (synced && synced.length > 0) {
           setActiveIncident(synced[0]);
-          activeIncidentRef.current = synced[0];
-        }
-        const flushed = await liveLocationController.flushPendingFix(() => noInternetRef.current);
-        if (flushed) {
-          setHasPendingLiveFix(false);
-          setLastLiveSentAt(new Date().toISOString());
         }
       }
       const pending = await offlineOutbox.getPending();
@@ -185,172 +155,46 @@ export default function HomeScreen() {
     handleReconnectionSync();
   }, [noInternet]);
 
-  const sendFix = async (
-    fix: { latitude: number; longitude: number; accuracy_m: number | null; recorded_at: string; isLastKnownFallback?: boolean },
-    mode: "normal" | "emergency",
-    incidentId?: string | null
-  ) => {
-    setLocation({
-      latitude: fix.latitude,
-      longitude: fix.longitude,
-      accuracy: fix.accuracy_m,
-    });
-    setIsLastKnownFix(Boolean(fix.isLastKnownFallback));
-    const score = safetyRadarService.calculateAreaSafetyScore(fix.latitude, fix.longitude);
-    setSafetyScore(score);
-
-    const payload = buildLiveLocationPayload(fix, mode, incidentId);
-    const uid = user?.id || "anonymous";
-    const result = await liveLocationController.sendOrQueueFix(uid, payload, {
-      offlineSimulated: noInternetRef.current,
-      onQueueChanged: setHasPendingLiveFix,
-    });
-
-    if (result.sent) {
-      setLastLiveSentAt(new Date().toISOString());
-    } else if (!result.rejected) {
-      liveLocationController.scheduleRetry(
-        (synced) => {
-          if (synced) {
-            setHasPendingLiveFix(false);
-            setLastLiveSentAt(new Date().toISOString());
-          }
-        },
-        () => noInternetRef.current
-      );
-    }
-  };
-
-  // Start/stop foreground watchPositionAsync (~10s / 10m) ONLY when SOS or toggle is ON.
-  const isSosActive = Boolean(
-    activeIncident && activeIncident.status !== "resolved" && activeIncident.status !== "expired"
-  );
-
+  // Poll active incident status from backend & fresh GPS coordinates
   useEffect(() => {
-    let cancelled = false;
-
-    const stopWatcher = () => {
-      if (watchSubRef.current) {
-        watchSubRef.current.remove();
-        watchSubRef.current = null;
-      }
-    };
-
-    if (!shouldCollectLocation(isSosActive, shareLocationEnabled) || !gpsActive) {
-      stopWatcher();
-      return stopWatcher;
-    }
-
-    const mode: "emergency" | "normal" = isSosActive ? "emergency" : "normal";
-    const incidentId = isSosActive && activeIncident?.status !== "draft_local" ? activeIncident?.id : null;
-
-    const startTracking = async () => {
-      const perm = await ensureForegroundLocationReady();
-      if (cancelled) return;
-      if (!perm.ok) {
-        setLocationIssue({ reason: perm.reason || "denied", message: perm.message || "Location unavailable." });
-        if (!isSosActive) {
-          setShareLocationEnabled(false);
-          setLiveSharingAPI(false);
-        }
-        return;
-      }
-      setLocationIssue(null);
-
-      const initial = await fetchBestInitialPosition();
-      if (cancelled) return;
-      if (initial) {
-        await sendFix(initial, mode, incidentId);
-      }
-
-      stopWatcher();
-      try {
-        watchSubRef.current = await Location.watchPositionAsync(
-          {
-            accuracy: Location.Accuracy.High,
-            timeInterval: LIVE_WATCH_INTERVAL_MS,
-            distanceInterval: LIVE_WATCH_DISTANCE_M,
-          },
-          (pos) => {
-            if (cancelled || !gpsActiveRef.current) return;
-            const acc = typeof pos.coords.accuracy === "number" ? pos.coords.accuracy : null;
-            sendFix(
-              {
-                latitude: pos.coords.latitude,
-                longitude: pos.coords.longitude,
-                accuracy_m: acc,
-                recorded_at: new Date(pos.timestamp || Date.now()).toISOString(),
-                isLastKnownFallback: false,
-              },
-              mode,
-              incidentId
-            );
+    let interval: any;
+    if (activeIncident && activeIncident.status !== "resolved") {
+      interval = setInterval(async () => {
+        if (!noInternet) {
+          const updated = await fetchIncidentAPI(activeIncident.id);
+          if (updated) {
+            setActiveIncident(updated);
           }
-        );
-      } catch {
-        setLocationIssue({
-          reason: "services_off",
-          message: "Could not start live GPS updates. Check device location settings.",
-        });
-      }
-    };
-
-    startTracking();
-    return () => {
-      cancelled = true;
-      stopWatcher();
-    };
-  }, [isSosActive, shareLocationEnabled, gpsActive, activeIncident?.id, activeIncident?.status]);
-
-  // Poll active incident status from backend (status/acks only — never triggers GPS)
-  useEffect(() => {
-    if (!activeIncident || activeIncident.status === "resolved") return;
-    const interval = setInterval(async () => {
-      if (!noInternetRef.current && activeIncident.status !== "draft_local") {
-        const updated = await fetchIncidentAPI(activeIncident.id);
-        if (updated) {
-          setActiveIncident(updated);
-          if (updated.status === "resolved" || updated.status === "expired") {
-            setActiveIncident(null);
-            activeIncidentRef.current = null;
+          if (gpsActive) {
+            try {
+              const fresh = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+              if (fresh?.coords) {
+                setLocation(fresh.coords);
+                await sendLocationAPI(activeIncident.id, {
+                  latitude: fresh.coords.latitude,
+                  longitude: fresh.coords.longitude,
+                  accuracy_m: fresh.coords.accuracy || 10,
+                  captured_at: new Date().toISOString()
+                });
+              }
+            } catch (e) {
+              if (location) {
+                await sendLocationAPI(activeIncident.id, {
+                  latitude: location.latitude,
+                  longitude: location.longitude,
+                  accuracy_m: location.accuracy || 12,
+                  captured_at: new Date().toISOString()
+                });
+              }
+            }
           }
         }
-      }
-      const pending = await offlineOutbox.getPending();
-      setPendingOutboxCount(pending.length);
-    }, 5000);
+        const pending = await offlineOutbox.getPending();
+        setPendingOutboxCount(pending.length);
+      }, 3000);
+    }
     return () => clearInterval(interval);
-  }, [activeIncident?.id, activeIncident?.status]);
-
-  const handleToggleNormalSharing = async (nextValue: boolean) => {
-    if (!nextValue) {
-      setShareLocationEnabled(false);
-      setLocationIssue(null);
-      if (!isSosActive) {
-        await liveLocationController.clearPendingFix();
-        setHasPendingLiveFix(false);
-      }
-      await setLiveSharingAPI(false);
-      return;
-    }
-
-    const perm = await ensureForegroundLocationReady();
-    if (!perm.ok) {
-      setLocationIssue({ reason: perm.reason || "denied", message: perm.message || "Location permission required." });
-      setShareLocationEnabled(false);
-      return;
-    }
-    setLocationIssue(null);
-
-    if (!noInternet) {
-      const res = await setLiveSharingAPI(true);
-      if (!res.ok && res.status === 401) {
-        Alert.alert("Sign In Required", "Please sign in with your real account to share live location with guardians.");
-        return;
-      }
-    }
-    setShareLocationEnabled(true);
-  };
+  }, [activeIncident, noInternet, gpsActive, location]);
 
   const setupAccelerometer = async () => {
     await shakeDetector.start({
@@ -439,126 +283,85 @@ export default function HomeScreen() {
   };
 
   const fireSOSAlert = async (triggerType: "manual" | "shake" | "voice" = "manual") => {
-    // Prevent duplicate SOS submissions or creating a second session when already active
+    // Prevent duplicate SOS submissions from rapid double-tapping
     if (isSosFiringRef.current) {
-      return;
-    }
-    if (activeIncidentRef.current && activeIncidentRef.current.status !== "resolved" && activeIncidentRef.current.status !== "expired") {
+      console.warn("[SOS] Alert dispatch already in flight; ignoring duplicate trigger.");
       return;
     }
     isSosFiringRef.current = true;
 
     try {
       const clientEventId = generateSecureUUID();
+    
+    if (!sirenPlaying) {
+      toggleSiren();
+    }
 
-      if (!sirenPlaying) {
-        toggleSiren();
-      }
+    const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
+      triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
 
-      let initialFix = location
-        ? {
-            latitude: location.latitude,
-            longitude: location.longitude,
-            accuracy_m: location.accuracy ?? null,
-            recorded_at: new Date().toISOString(),
-            isLastKnownFallback: isLastKnownFix,
-          }
-        : null;
+    const payload = {
+      client_event_id: clientEventId,
+      trigger: backendTrigger,
+      occurred_at: new Date().toISOString(),
+      location: gpsActive && location ? {
+        latitude: location.latitude,
+        longitude: location.longitude,
+        accuracy_m: location.accuracy || 10,
+        captured_at: new Date().toISOString()
+      } : undefined,
+      share_location: true
+    };
 
-      if (gpsActive) {
-        const perm = await ensureForegroundLocationReady();
-        if (perm.ok) {
-          setLocationIssue(null);
-          const fresh = await fetchBestInitialPosition(5000);
-          if (fresh) {
-            initialFix = fresh;
-            setLocation({ latitude: fresh.latitude, longitude: fresh.longitude, accuracy: fresh.accuracy_m });
-            setIsLastKnownFix(fresh.isLastKnownFallback);
-          }
-        } else {
-          setLocationIssue({ reason: perm.reason || "denied", message: perm.message || "Location unavailable." });
-        }
-      }
-
-      const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
-        triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
-
-      const payload = {
+    if (noInternet) {
+      offlineOutbox.enqueue(payload);
+      const offlineIncident = {
+        id: clientEventId,
+        owner_id: "user-123",
         client_event_id: clientEventId,
         trigger: backendTrigger,
-        occurred_at: new Date().toISOString(),
-        location: gpsActive && initialFix ? {
-          latitude: initialFix.latitude,
-          longitude: initialFix.longitude,
-          accuracy_m: initialFix.accuracy_m ?? 10,
-          captured_at: initialFix.recorded_at,
-        } : undefined,
-        share_location: true
+        status: "draft_local" as const,
+        alert_status: "queued" as const,
+        started_at: new Date().toISOString()
       };
-
-      if (noInternet) {
-        offlineOutbox.enqueue(payload);
-        const offlineIncident = {
-          id: clientEventId,
-          owner_id: user?.id || "user-123",
-          client_event_id: clientEventId,
-          trigger: backendTrigger,
-          status: "draft_local" as const,
-          alert_status: "queued" as const,
-          started_at: new Date().toISOString()
-        };
-        setActiveIncident(offlineIncident);
-        activeIncidentRef.current = offlineIncident;
-        return;
-      }
-
-      const res = await createIncidentAPI(payload);
-      if (res) {
-        setActiveIncident(res);
-        activeIncidentRef.current = res;
-        if (gpsActive && initialFix) {
-          await sendFix(initialFix, "emergency", res.id);
-        }
-      } else {
-        offlineOutbox.enqueue(payload);
-        const localIncident = {
-          id: clientEventId,
-          owner_id: user?.id || "user-123",
-          client_event_id: clientEventId,
-          trigger: backendTrigger,
-          status: "draft_local" as const,
-          alert_status: "queued" as const,
-          started_at: new Date().toISOString()
-        };
-        setActiveIncident(localIncident);
-        activeIncidentRef.current = localIncident;
-      }
-    } catch {
-      Alert.alert("SOS Emergency", "Emergency alert recorded locally. Outbox will sync when online.");
-    } finally {
-      setTimeout(() => {
-        isSosFiringRef.current = false;
-      }, 1200);
+      setActiveIncident(offlineIncident);
+      activeIncidentRef.current = offlineIncident;
+      return;
     }
-  };
+
+    const res = await createIncidentAPI(payload);
+    if (res) {
+      setActiveIncident(res);
+      activeIncidentRef.current = res;
+    } else {
+      offlineOutbox.enqueue(payload);
+      const localIncident = {
+        id: clientEventId,
+        owner_id: "user-123",
+        client_event_id: clientEventId,
+        trigger: backendTrigger,
+        status: "draft_local" as const,
+        alert_status: "queued" as const,
+        started_at: new Date().toISOString()
+      };
+      setActiveIncident(localIncident);
+      activeIncidentRef.current = localIncident;
+    }
+  } catch (err) {
+    console.error("[SOS] Error firing SOS alert:", err);
+    Alert.alert("SOS Emergency", "Emergency alert recorded locally. Outbox will sync when online.");
+  } finally {
+    setTimeout(() => {
+      isSosFiringRef.current = false;
+    }, 1200);
+  }
+};
 
   const handleResolveIncident = async () => {
     if (activeIncident && activeIncident.id) {
-      if (activeIncident.status !== "draft_local") {
-        await resolveIncidentAPI(activeIncident.id);
-      }
+      await resolveIncidentAPI(activeIncident.id);
       setActiveIncident(null);
       activeIncidentRef.current = null;
-      if (watchSubRef.current && !shareLocationEnabled) {
-        watchSubRef.current.remove();
-        watchSubRef.current = null;
-      }
-      if (!shareLocationEnabled) {
-        await liveLocationController.clearPendingFix();
-        setHasPendingLiveFix(false);
-      } else if (!noInternet) {
-        await setLiveSharingAPI(true);
-      }
       if (sirenPlaying && soundRef.current) {
         soundRef.current.stopAsync();
         setSirenPlaying(false);
@@ -577,7 +380,7 @@ export default function HomeScreen() {
       <View style={styles.headerRow}>
         <View style={styles.brandContainer}>
           <Text style={styles.shieldIcon}>🛡️</Text>
-          <Text style={styles.brandTitle}>SHEild AI 2.0</Text>
+          <Text style={styles.brandTitle}>Citizen Safety</Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <TouchableOpacity onPress={() => router.push("/guardians" as any)} style={styles.guardiansLink}>
@@ -690,6 +493,7 @@ export default function HomeScreen() {
                   incidentId: activeIncident.id,
                   isSosActive: true,
                   senderName: userDisplayName,
+                  locationTrail,
                 });
                 await sendSMSToPhones(list.map((c) => c.phone), msg);
               }}
@@ -729,7 +533,7 @@ export default function HomeScreen() {
         <TouchableOpacity onPress={() => router.push("/triggers" as any)} style={styles.quickCard}>
           <Text style={styles.cardIcon}>🗣️</Text>
           <Text style={styles.cardTitle}>Voice Trigger</Text>
-          <Text style={styles.cardSub}>&ldquo;Help&rdquo; / &ldquo;Bachao&rdquo;</Text>
+          <Text style={styles.cardSub}>"Help" / "Bachao"</Text>
         </TouchableOpacity>
 
         <TouchableOpacity onPress={() => router.push("/incident" as any)} style={styles.quickCard}>
@@ -739,10 +543,10 @@ export default function HomeScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Live GPS Safety Radar Section */}
+      {/* Live GPS Map & Travelled Trace Section */}
       <View style={styles.radarSection}>
         <View style={styles.radarHeader}>
-          <Text style={styles.radarTitle}>▶ Live GPS Safety Radar</Text>
+          <Text style={styles.radarTitle}>▶ Live Map & Travelled Trace</Text>
           <TouchableOpacity
             onPress={() => router.push("/offline-maps" as any)}
             style={styles.offlineManageBtn}
@@ -752,85 +556,26 @@ export default function HomeScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Normal-Mode Guardian Location Sharing Toggle (Default OFF) */}
-        <View style={styles.shareToggleRow}>
-          <View style={{ flex: 1, paddingRight: 10 }}>
-            <Text style={styles.shareToggleTitle}>Share my location with my guardian</Text>
-            <Text style={styles.shareToggleSub}>
-              {isSosActive
-                ? "🚨 Emergency live sharing is active automatically during SOS."
-                : shareLocationEnabled
-                ? "🟢 Normal sharing ON — sending foreground GPS updates every ~10s / 10m."
-                : "Default OFF — GPS is not collected until SOS or you turn this on."}
-            </Text>
-          </View>
-          <Switch
-            value={shareLocationEnabled}
-            onValueChange={handleToggleNormalSharing}
-            trackColor={{ false: "#374151", true: "#10b981" }}
-            thumbColor={shareLocationEnabled ? "#ecfdf5" : "#9ca3af"}
-          />
-        </View>
-
-        {locationIssue && (
-          <View style={styles.locationWarningCard}>
-            <Text style={styles.locationWarningText}>⚠️ {locationIssue.message}</Text>
-            {(locationIssue.reason === "permanently_denied" || locationIssue.reason === "services_off") && (
-              <TouchableOpacity
-                onPress={() => Linking.openSettings()}
-                style={styles.openSettingsBtn}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.openSettingsBtnText}>Open Device Settings</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
-
-        {hasPendingLiveFix && (
-          <View style={styles.queuedFixNotice}>
-            <Text style={styles.queuedFixText}>
-              📡 Network unavailable — keeping newest GPS fix locally and retrying automatically.
-            </Text>
-          </View>
-        )}
-
         <Text style={styles.coordText}>
-          Coordinates: {location
-            ? `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}`
-            : shouldCollectLocation(isSosActive, shareLocationEnabled)
-            ? "📍 Locating Device GPS..."
-            : "⏸️ Location sharing is off"}
+          Coordinates: {location ? `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}` : "📍 Locating Device GPS..."}
         </Text>
         <Text style={styles.accuracyText}>
-          {location
-            ? `Accuracy: ±${Math.round(location.accuracy ?? 12)}m${
-                (location.accuracy ?? 0) > LOW_ACCURACY_THRESHOLD_M ? " (Low accuracy)" : ""
-              }${isLastKnownFix ? " • Last known fallback" : lastLiveSentAt ? " • Live synced" : " • Local fix"}`
-            : shouldCollectLocation(isSosActive, shareLocationEnabled)
-            ? "Awaiting device satellite fix..."
-            : "No GPS collection running"}
+          {location ? `Accuracy: ±${Math.round(location.accuracy || 12)}m • Trace: ${locationTrail.length} pts` : "Awaiting device satellite fix..."}
         </Text>
 
-        {/* Interactive Google Maps Live Location View */}
+        {/* Native MapLibre Street Map + Travelled Location Trace */}
         <SafetyMap
           latitude={location?.latitude}
           longitude={location?.longitude}
           accuracy={location?.accuracy || 12}
-          crowdZones={crowdZones}
-          hazards={hazards}
-          isSosActive={isSosActive}
-          isNormalSharing={shareLocationEnabled}
-          sharingOffMessage={
-            !shouldCollectLocation(isSosActive, shareLocationEnabled)
-              ? "Turn on 'Share my location with my guardian' or trigger SOS to share your live position."
-              : undefined
-          }
-          height={280}
+          locationTrail={locationTrail}
+          isSosActive={!!activeIncident && activeIncident.status !== "resolved"}
+          height={290}
           onOpenMapManager={() => router.push("/offline-maps" as any)}
+          onSendLocation={() => setShowLiveShareModal(true)}
         />
 
-        {/* bSafe & Safetipin Quick Action Buttons */}
+        {/* Quick Action Buttons */}
         <View style={styles.quickActionsBar}>
           <TouchableOpacity
             onPress={() => setShowEvidenceModal(true)}
@@ -838,7 +583,7 @@ export default function HomeScreen() {
             style={[styles.quickActionBtn, styles.evidenceBtn]}
           >
             <Text style={styles.quickActionIcon}>🎥</Text>
-            <Text style={styles.quickActionLabel}>bSafe Evidence</Text>
+            <Text style={styles.quickActionLabel}>Evidence</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -847,65 +592,27 @@ export default function HomeScreen() {
             style={[styles.quickActionBtn, styles.liveShareBtn]}
           >
             <Text style={styles.quickActionIcon}>📡</Text>
-            <Text style={styles.quickActionLabel}>Live Track Link</Text>
+            <Text style={styles.quickActionLabel}>Send Location</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            onPress={() => setShowReportHazardModal(true)}
+            onPress={() => {
+              Alert.alert("Clear Location Trace", "Reset your recorded travelled GPS trace?", [
+                { text: "Cancel", style: "cancel" },
+                {
+                  text: "Clear",
+                  style: "destructive",
+                  onPress: () => locationTrailService.clearTrail(),
+                },
+              ]);
+            }}
             activeOpacity={0.8}
             style={[styles.quickActionBtn, styles.pinHazardBtn]}
           >
-            <Text style={styles.quickActionIcon}>📍</Text>
-            <Text style={styles.quickActionLabel}>Pin Hazard</Text>
+            <Text style={styles.quickActionIcon}>🧹</Text>
+            <Text style={styles.quickActionLabel}>Clear Trace</Text>
           </TouchableOpacity>
         </View>
-
-        {/* My Safetipin Area Safety Score Card */}
-        {safetyScore && (
-          <View style={styles.safetyScoreCard}>
-            <View style={styles.safetyScoreHeader}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.safetyScoreTag}>MY SAFETIPIN • AREA SAFETY AUDIT</Text>
-                <Text style={styles.safetyScoreTitle}>
-                  {safetyScore.grade === "HIGHLY_SAFE"
-                    ? "🟢 Highly Safe Perimeter"
-                    : safetyScore.grade === "MODERATE_CAUTION"
-                    ? "🟡 Moderate Caution Zone"
-                    : "🔴 High Alert Zone"}
-                </Text>
-              </View>
-              <View style={styles.scoreBadgeCircle}>
-                <Text style={styles.scoreBadgeNum}>{safetyScore.score}</Text>
-                <Text style={styles.scoreBadgeMax}>/10</Text>
-              </View>
-            </View>
-
-            <Text style={styles.safetyScoreSummary}>{safetyScore.summary}</Text>
-
-            <View style={styles.safetyParamGrid}>
-              <View style={styles.paramItem}>
-                <Text style={styles.paramEmoji}>💡</Text>
-                <Text style={styles.paramLabel}>Lighting</Text>
-                <Text style={styles.paramVal}>{safetyScore.parameters.lighting}/10</Text>
-              </View>
-              <View style={styles.paramItem}>
-                <Text style={styles.paramEmoji}>👥</Text>
-                <Text style={styles.paramLabel}>Crowd Density</Text>
-                <Text style={styles.paramVal}>{safetyScore.parameters.crowdDensity}/10</Text>
-              </View>
-              <View style={styles.paramItem}>
-                <Text style={styles.paramEmoji}>👮</Text>
-                <Text style={styles.paramLabel}>Security/Police</Text>
-                <Text style={styles.paramVal}>{safetyScore.parameters.securityPresence}/10</Text>
-              </View>
-              <View style={styles.paramItem}>
-                <Text style={styles.paramEmoji}>🚶</Text>
-                <Text style={styles.paramLabel}>Feeling/Walk</Text>
-                <Text style={styles.paramVal}>{safetyScore.parameters.feeling}/10</Text>
-              </View>
-            </View>
-          </View>
-        )}
       </View>
 
       {/* 3-Second Cancellation Modal */}
@@ -949,25 +656,15 @@ export default function HomeScreen() {
         longitude={location?.longitude || 77.2090}
       />
 
-      {/* bSafe Real-Time Trusted Network Live Share Modal */}
+      {/* Real-Time Trusted Network Live Share & Trace Modal */}
       <LiveShareModal
         visible={showLiveShareModal}
         onClose={() => setShowLiveShareModal(false)}
         incidentId={activeIncident?.id}
         isSosActive={!!activeIncident && activeIncident.status !== "resolved"}
+        locationTrail={locationTrail}
         latitude={location?.latitude || 28.6139}
         longitude={location?.longitude || 77.2090}
-      />
-
-      {/* My Safetipin Community Hazard Pinning Modal */}
-      <ReportHazardModal
-        visible={showReportHazardModal}
-        onClose={() => setShowReportHazardModal(false)}
-        latitude={location?.latitude || 28.6139}
-        longitude={location?.longitude || 77.2090}
-        onHazardReported={(newHazard) => {
-          setHazards((prev) => [newHazard, ...prev]);
-        }}
       />
     </ScrollView>
   );
@@ -1217,66 +914,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     marginBottom: 6
-  },
-  shareToggleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#0d1527",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 10
-  },
-  shareToggleTitle: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "700"
-  },
-  shareToggleSub: {
-    color: "#94a3b8",
-    fontSize: 11,
-    marginTop: 2
-  },
-  locationWarningCard: {
-    backgroundColor: "#451a03",
-    borderWidth: 1,
-    borderColor: "#f59e0b",
-    borderRadius: 12,
-    padding: 10,
-    marginBottom: 10
-  },
-  locationWarningText: {
-    color: "#fde68a",
-    fontSize: 12,
-    fontWeight: "600"
-  },
-  openSettingsBtn: {
-    marginTop: 8,
-    alignSelf: "flex-start",
-    backgroundColor: "#b45309",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8
-  },
-  openSettingsBtnText: {
-    color: "#ffffff",
-    fontSize: 11,
-    fontWeight: "700"
-  },
-  queuedFixNotice: {
-    backgroundColor: "#0c2240",
-    borderWidth: 1,
-    borderColor: "#38bdf8",
-    borderRadius: 10,
-    padding: 8,
-    marginBottom: 8
-  },
-  queuedFixText: {
-    color: "#bae6fd",
-    fontSize: 11,
-    fontWeight: "600"
   },
   radarTitle: {
     color: "#FFFFFF",

@@ -113,7 +113,7 @@ export default function SignInScreen() {
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           <View style={styles.headerContainer}>
             <View style={styles.badgeContainer}>
-              <Text style={styles.badgeText}>🛡️ SHEILD AI 2.0</Text>
+              <Text style={styles.badgeText}>🛡️ CITIZEN SAFETY</Text>
             </View>
             <Text style={styles.titleText}>
               {isSignUp ? "Create Your Account" : "Welcome Back"}

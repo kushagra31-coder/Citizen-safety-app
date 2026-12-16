@@ -1,200 +1,106 @@
-import React, { useRef, useMemo, useEffect } from "react";
-import { View, StyleSheet, Platform, Text, TouchableOpacity } from "react-native";
-import MapView, { Circle, Marker, Polyline, PROVIDER_GOOGLE } from "react-native-maps";
-import { CrowdZone, SafetyHazardReport } from "../services/safety-radar";
+import React, { useMemo, useEffect, useState } from "react";
+import { View, StyleSheet, Text, TouchableOpacity } from "react-native";
+import { getEffectiveMapConfig, offlineMapManager } from "../services/offline-map-manager";
+import { TrailPoint, calculateTrailDistanceKm } from "../services/location-trail";
 
-interface SafetyMapProps {
+export interface SafetyMapProps {
   latitude?: number | null;
   longitude?: number | null;
   accuracy?: number;
-  crowdZones?: CrowdZone[];
-  hazards?: SafetyHazardReport[];
-  showRoute?: boolean;
-  routeType?: "SAFEST" | "FASTEST";
+  locationTrail?: TrailPoint[];
   isSosActive?: boolean;
-  isNormalSharing?: boolean;
-  sharingOffMessage?: string;
   height?: number;
   onOpenMapManager?: () => void;
+  onSendLocation?: () => void;
 }
 
+/**
+ * Web-safe SafetyMap fallback.
+ * Native iOS/Android builds resolve SafetyMap.native.tsx (MapLibre GL) automatically via Metro.
+ */
 export const SafetyMap: React.FC<SafetyMapProps> = ({
   latitude,
   longitude,
   accuracy = 12,
-  crowdZones = [],
-  hazards = [],
-  showRoute = false,
-  routeType = "SAFEST",
+  locationTrail = [],
   isSosActive = false,
-  isNormalSharing = false,
-  sharingOffMessage,
   height = 280,
   onOpenMapManager,
+  onSendLocation,
 }) => {
-  const mapRef = useRef<MapView | null>(null);
-  const hasCoords = typeof latitude === "number" && typeof longitude === "number";
+  const mapConfig = useMemo(() => getEffectiveMapConfig(), []);
+  const [offlineStatus, setOfflineStatus] = useState<{ isCovered: boolean; regionName?: string }>({
+    isCovered: false,
+  });
 
-  const region = useMemo(() => {
-    return {
-      latitude: hasCoords ? (latitude as number) : 28.6139,
-      longitude: hasCoords ? (longitude as number) : 77.209,
-      latitudeDelta: 0.008,
-      longitudeDelta: 0.008,
+  const hasCoords =
+    typeof latitude === "number" &&
+    typeof longitude === "number" &&
+    !isNaN(latitude) &&
+    !isNaN(longitude);
+
+  useEffect(() => {
+    let isMounted = true;
+    if (hasCoords) {
+      offlineMapManager
+        .isLocationCoveredOffline(longitude as number, latitude as number)
+        .then((res) => {
+          if (isMounted) setOfflineStatus(res);
+        });
+    }
+    return () => {
+      isMounted = false;
     };
   }, [latitude, longitude, hasCoords]);
 
-  useEffect(() => {
-    if (Platform.OS !== "web" && hasCoords && mapRef.current) {
-      mapRef.current.animateToRegion(
-        {
-          latitude: latitude as number,
-          longitude: longitude as number,
-          latitudeDelta: 0.008,
-          longitudeDelta: 0.008,
-        },
-        450
-      );
-    }
-  }, [latitude, longitude, hasCoords]);
-
-  const routeCoordinates = useMemo(() => {
-    const lat = hasCoords ? (latitude as number) : 28.6139;
-    const lon = hasCoords ? (longitude as number) : 77.209;
-    const isSafe = routeType === "SAFEST";
-    return isSafe
-      ? [
-          { latitude: lat, longitude: lon },
-          { latitude: lat + 0.003, longitude: lon + 0.002 },
-          { latitude: lat + 0.007, longitude: lon + 0.005 },
-          { latitude: lat + 0.011, longitude: lon + 0.008 },
-        ]
-      : [
-          { latitude: lat, longitude: lon },
-          { latitude: lat + 0.004, longitude: lon + 0.001 },
-          { latitude: lat + 0.008, longitude: lon + 0.003 },
-          { latitude: lat + 0.011, longitude: lon + 0.008 },
-        ];
-  }, [latitude, longitude, hasCoords, routeType]);
-
-  if (!hasCoords && sharingOffMessage) {
-    return (
-      <View style={[styles.container, { height }]}>
-        <View style={styles.webFallbackContainer}>
-          <Text style={styles.webFallbackTitle}>🛡️ Location Sharing is Off</Text>
-          <Text style={styles.webFallbackSub}>{sharingOffMessage}</Text>
-        </View>
-      </View>
-    );
-  }
-
-  if (Platform.OS === "web") {
-    return (
-      <View style={[styles.container, { height }]}>
-        <View style={styles.webFallbackContainer}>
-          <Text style={styles.webFallbackTitle}>🗺️ Google Maps Live Radar (Android Native)</Text>
-          <Text style={styles.webFallbackSub}>
-            react-native-maps (PROVIDER_GOOGLE) renders on Android development builds.
-          </Text>
-          <View style={styles.webCoordsBadge}>
-            <Text style={styles.webCoordsText}>
-              {hasCoords
-                ? `GPS: ${latitude?.toFixed(5)}, ${longitude?.toFixed(5)} (±${Math.round(accuracy)}m)`
-                : "GPS: Awaiting active sharing or SOS"}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.badgeOverlay}>
-          <Text style={[styles.badgeText, isSosActive && styles.badgeTextSos]}>
-            {isSosActive ? "🚨 SOS LIVE" : isNormalSharing ? "🟢 SHARING LIVE" : "⏸️ STANDBY"}
-          </Text>
-        </View>
-      </View>
-    );
-  }
+  const trailDistanceKm = useMemo(
+    () => calculateTrailDistanceKm(locationTrail),
+    [locationTrail]
+  );
 
   return (
     <View style={[styles.container, { height }]}>
-      <MapView
-        ref={mapRef}
-        style={styles.map}
-        provider={Platform.OS === "android" ? PROVIDER_GOOGLE : undefined}
-        initialRegion={region}
-        showsCompass={true}
-        toolbarEnabled={false}
-      >
-        {crowdZones.map((zone) => {
-          const color =
-            zone.densityLevel === "HIGH"
-              ? "rgba(16, 185, 129, 0.22)"
-              : zone.densityLevel === "MODERATE"
-              ? "rgba(245, 158, 11, 0.22)"
-              : "rgba(239, 68, 68, 0.22)";
-          const stroke =
-            zone.densityLevel === "HIGH"
-              ? "#10b981"
-              : zone.densityLevel === "MODERATE"
-              ? "#f59e0b"
-              : "#ef4444";
-          return (
-            <Circle
-              key={zone.id}
-              center={{ latitude: zone.latitude, longitude: zone.longitude }}
-              radius={140}
-              fillColor={color}
-              strokeColor={stroke}
-              strokeWidth={1.5}
-            />
-          );
-        })}
+      <View style={styles.webFallbackContainer}>
+        <Text style={styles.webFallbackTitle}>🗺️ Citizen Safety Live Location & Trace</Text>
+        <Text style={styles.webFallbackSub}>
+          Native MapLibre street map renders on Android & iOS ({mapConfig.providerName}).
+        </Text>
+        <View style={styles.webCoordsBadge}>
+          <Text style={styles.webCoordsText}>
+            {hasCoords
+              ? `📍 GPS: ${latitude?.toFixed(4)}, ${longitude?.toFixed(4)} (±${Math.round(accuracy)}m)`
+              : "📍 GPS: Locating Device..."}
+          </Text>
+        </View>
+        <Text style={styles.webOfflineNotice}>
+          🧭 Travelled Trace: {locationTrail.length} pts • {trailDistanceKm.toFixed(2)} km
+        </Text>
 
-        {showRoute && (
-          <Polyline
-            coordinates={routeCoordinates}
-            strokeColor={routeType === "SAFEST" ? "#34d399" : "#f59e0b"}
-            strokeWidth={4}
-          />
+        {onSendLocation && (
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={onSendLocation}
+            style={styles.sendLocBtn}
+          >
+            <Text style={styles.sendLocBtnText}>📤 Send Location & Trace</Text>
+          </TouchableOpacity>
         )}
-
-        {hazards.map((h) => (
-          <Marker
-            key={h.id}
-            coordinate={{ latitude: h.latitude, longitude: h.longitude }}
-            title={h.type}
-            description={h.description}
-            pinColor={h.type === "POLICE_BOOTH" ? "#38bdf8" : "#f59e0b"}
-          />
-        ))}
-
-        {hasCoords && (
-          <>
-            <Circle
-              center={{ latitude: latitude as number, longitude: longitude as number }}
-              radius={Math.max(accuracy || 12, 10)}
-              fillColor={isSosActive ? "rgba(239, 68, 68, 0.20)" : "rgba(56, 189, 248, 0.20)"}
-              strokeColor={isSosActive ? "#ef4444" : "#38bdf8"}
-              strokeWidth={1.5}
-            />
-            <Marker
-              coordinate={{ latitude: latitude as number, longitude: longitude as number }}
-              title={isSosActive ? "SOS Active Position" : "Your Live Position"}
-              description={`Accuracy ±${Math.round(accuracy)}m`}
-              pinColor={isSosActive ? "#ef4444" : "#10b981"}
-            />
-          </>
-        )}
-      </MapView>
+      </View>
 
       <View style={styles.badgeOverlay}>
         <TouchableOpacity activeOpacity={0.8} onPress={onOpenMapManager}>
           <Text style={[styles.badgeText, isSosActive && styles.badgeTextSos]}>
             {isSosActive
-              ? "🚨 SOS EMERGENCY ACTIVE"
-              : isNormalSharing
-              ? "🟢 GUARDIAN SHARING LIVE"
-              : "🗺️ GOOGLE MAPS READY"}
+              ? "🚨 SOS ACTIVE"
+              : offlineStatus.isCovered
+              ? `🟢 OFFLINE: ${offlineStatus.regionName}`
+              : "🗺️ LIVE TRACE"}
           </Text>
         </TouchableOpacity>
+      </View>
+
+      <View style={styles.attributionBadge}>
+        <Text style={styles.attributionText}>{mapConfig.attribution}</Text>
       </View>
     </View>
   );
@@ -209,9 +115,6 @@ const styles = StyleSheet.create({
     borderColor: "#1e3a8a",
     backgroundColor: "#080d1a",
     position: "relative",
-  },
-  map: {
-    flex: 1,
   },
   badgeOverlay: {
     position: "absolute",
@@ -234,6 +137,21 @@ const styles = StyleSheet.create({
   badgeTextSos: {
     color: "#ef4444",
   },
+  attributionBadge: {
+    position: "absolute",
+    bottom: 6,
+    right: 8,
+    backgroundColor: "rgba(8, 13, 26, 0.85)",
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    borderRadius: 4,
+    zIndex: 10,
+  },
+  attributionText: {
+    color: "#94a3b8",
+    fontSize: 9,
+    fontWeight: "600",
+  },
   webFallbackContainer: {
     flex: 1,
     alignItems: "center",
@@ -246,7 +164,6 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     fontSize: 15,
     marginBottom: 6,
-    textAlign: "center",
   },
   webFallbackSub: {
     color: "#94a3b8",
@@ -267,5 +184,22 @@ const styles = StyleSheet.create({
     color: "#38bdf8",
     fontSize: 11,
     fontWeight: "700",
+  },
+  webOfflineNotice: {
+    color: "#34d399",
+    fontSize: 11,
+    fontWeight: "700",
+    marginBottom: 10,
+  },
+  sendLocBtn: {
+    backgroundColor: "#15803d",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  sendLocBtnText: {
+    color: "#ffffff",
+    fontSize: 11,
+    fontWeight: "800",
   },
 });

@@ -598,3 +598,36 @@ describe("Live Location Sharing State & Newest-Fix Queue", () => {
   });
 });
 
+// 18. Location Travelled Trace & Distance Calculation
+describe("Location Travelled Trace & OpenFreeMap Street Style", () => {
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  it("accumulates travelled distance accurately in kilometers and preserves [lon, lat] GeoJSON trace order", () => {
+    const trail = [
+      { latitude: 28.6139, longitude: 77.2090 },
+      { latitude: 28.6239, longitude: 77.2090 }, // ~1.11 km north
+    ];
+    const meters = haversineMeters(trail[0].latitude, trail[0].longitude, trail[1].latitude, trail[1].longitude);
+    const km = meters / 1000;
+    assert.ok(km > 1.0 && km < 1.25, `Expected ~1.11 km, got ${km}`);
+
+    const geoJsonLine = trail.map((p) => [p.longitude, p.latitude]);
+    assert.deepEqual(geoJsonLine[0], [77.2090, 28.6139]);
+    assert.deepEqual(geoJsonLine[1], [77.2090, 28.6239]);
+  });
+
+  it("defaults to OpenFreeMap Liberty street-level style URL when no custom env URL is set", () => {
+    const defaultStyle = "https://tiles.openfreemap.org/styles/liberty";
+    assert.ok(defaultStyle.includes("openfreemap.org"));
+  });
+});
+

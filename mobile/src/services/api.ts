@@ -8,7 +8,7 @@ const getApiBaseUrl = (): string => {
   }
   if (Platform.OS === "android") {
     console.warn(
-      "[SHEild AI API] Notice: EXPO_PUBLIC_API_URL is not configured. Defaulting to Android emulator alias (http://10.0.2.2:8000/api/v1). " +
+      "[Citizen Safety API] Notice: EXPO_PUBLIC_API_URL is not configured. Defaulting to Android emulator alias (http://10.0.2.2:8000/api/v1). " +
       "If running on a physical Android device, requests to 10.0.2.2 will time out. Set EXPO_PUBLIC_API_URL in .env to your PC's LAN IP (e.g. http://192.168.x.x:8000/api/v1) or deployed backend URL."
     );
     return "http://10.0.2.2:8000/api/v1";

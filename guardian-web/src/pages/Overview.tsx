@@ -136,8 +136,8 @@ export const Overview: React.FC<OverviewProps> = ({
         status={backendHealthy ? "success" : "error"}
         label={
           realtimeConnected
-            ? "Connected to SHEild AI Backend & Supabase Realtime Live Location Stream"
-            : "Connected to SHEild AI Backend (Auto-polling fallback active)"
+            ? "Connected to Citizen Safety Backend & Supabase Realtime Live Location Stream"
+            : "Connected to Citizen Safety Backend (Auto-polling fallback active)"
         }
       />
 

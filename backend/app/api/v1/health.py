@@ -7,6 +7,6 @@ router = APIRouter()
 def health_live():
     return {
         "status": "ok",
-        "service": "SHEild AI 2.0 Backend",
+        "service": "Citizen Safety Backend",
         "timestamp": datetime.utcnow().isoformat() + "Z"
     }

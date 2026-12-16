@@ -1,5 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Linking, Platform, Share } from "react-native";
+import { TrailPoint, calculateTrailDistanceKm } from "./location-trail";
 
 export interface EmergencyContact {
   id: string;
@@ -9,6 +10,8 @@ export interface EmergencyContact {
   isSelf?: boolean;
   status: "Consented" | "Pending";
 }
+
+type ContactsListener = (contacts: EmergencyContact[]) => void;
 
 const CONTACTS_STORAGE_KEY = "SHEILD_EMERGENCY_CONTACTS_V1";
 const CONTACTS_SEEDED_KEY = "SHEILD_EMERGENCY_CONTACTS_SEEDED_V1";
@@ -72,19 +75,35 @@ export function buildSOSBroadcastMessage(params: {
   incidentId?: string;
   isSosActive?: boolean;
   senderName?: string;
+  locationTrail?: TrailPoint[];
 }): string {
-  const { latitude, longitude, incidentId, isSosActive, senderName } = params;
-  const hasCoords = typeof latitude === "number" && typeof longitude === "number" && !isNaN(latitude) && !isNaN(longitude);
+  const { latitude, longitude, incidentId, isSosActive, senderName, locationTrail } = params;
+  const hasCoords =
+    typeof latitude === "number" &&
+    typeof longitude === "number" &&
+    !isNaN(latitude) &&
+    !isNaN(longitude);
   const mapLink = hasCoords ? `https://maps.google.com/?q=${latitude},${longitude}` : "GPS acquiring...";
-  const trackLink = `https://sheild.ai/track/${incidentId || "live-safe"}`;
+  const trackLink = `https://citizensafety.app/track/${incidentId || "live-safe"}`;
   const header = isSosActive
     ? `🚨 EMERGENCY SOS ALERT${senderName ? ` from ${senderName}` : ""}!`
-    : `🛡️ SHEild AI Live Safety Location${senderName ? ` (${senderName})` : ""}`;
+    : `🛡️ Citizen Safety Live Location${senderName ? ` (${senderName})` : ""}`;
+
+  let traceSummary = "";
+  if (Array.isArray(locationTrail) && locationTrail.length >= 2 && hasCoords) {
+    const start = locationTrail[0];
+    const distKm = calculateTrailDistanceKm(locationTrail);
+    const routeUrl = `https://www.google.com/maps/dir/?api=1&origin=${start.latitude},${start.longitude}&destination=${latitude},${longitude}`;
+    traceSummary = `\n🧭 Travelled Trace: ${distKm.toFixed(2)} km (${locationTrail.length} pts)\n🛣️ Path Link: ${routeUrl}`;
+  } else if (Array.isArray(locationTrail) && locationTrail.length === 1 && hasCoords) {
+    traceSummary = `\n🧭 Travelled Trace: Start point recorded`;
+  }
 
   return (
     `${header}\n` +
-    `I need immediate attention / am sharing my live location.\n` +
-    `📍 Google Maps: ${mapLink}\n` +
+    `Sharing my live GPS location and travelled path.\n` +
+    `📍 Current Location: ${mapLink}` +
+    `${traceSummary}\n` +
     `🔗 Incident/Track: ${trackLink}`
   );
 }
@@ -160,6 +179,29 @@ export async function sendSMSToPhones(phones: string[], message: string): Promis
 }
 
 class EmergencyContactsService {
+  private listeners: Set<ContactsListener> = new Set();
+  private cache: EmergencyContact[] | null = null;
+
+  private notify(contacts: EmergencyContact[]) {
+    this.cache = [...contacts];
+    this.listeners.forEach((cb) => cb([...contacts]));
+  }
+
+  /**
+   * Subscribes to real-time contact additions, edits, and deletions across all screens.
+   */
+  public subscribe(listener: ContactsListener): () => void {
+    this.listeners.add(listener);
+    if (this.cache) {
+      listener([...this.cache]);
+    } else {
+      this.getContacts().then((list) => listener([...list]));
+    }
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   public async getContacts(): Promise<EmergencyContact[]> {
     try {
       const [raw, seeded] = await Promise.all([
@@ -170,6 +212,7 @@ class EmergencyContactsService {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && (parsed.length > 0 || seeded === "1")) {
+          this.cache = parsed;
           return parsed;
         }
       }
@@ -177,6 +220,7 @@ class EmergencyContactsService {
       // First launch (or upgrading from old placeholder defaults): seed real contacts
       await AsyncStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(DEFAULT_EMERGENCY_CONTACTS));
       await AsyncStorage.setItem(CONTACTS_SEEDED_KEY, "1");
+      this.cache = [...DEFAULT_EMERGENCY_CONTACTS];
       return [...DEFAULT_EMERGENCY_CONTACTS];
     } catch (err) {
       console.warn("[EmergencyContacts] Failed reading storage, returning defaults:", err);
@@ -187,6 +231,7 @@ class EmergencyContactsService {
   public async saveContacts(contacts: EmergencyContact[]): Promise<EmergencyContact[]> {
     await AsyncStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(contacts));
     await AsyncStorage.setItem(CONTACTS_SEEDED_KEY, "1");
+    this.notify(contacts);
     return contacts;
   }
 

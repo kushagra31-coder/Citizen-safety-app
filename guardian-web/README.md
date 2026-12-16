@@ -1,4 +1,4 @@
-# SHEild Guardian Web
+# Citizen Safety Guardian Web
 
 Small local guardian interface built with Vite, vanilla JavaScript, and Supabase Auth.
 
