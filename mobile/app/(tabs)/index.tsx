@@ -15,7 +15,20 @@ import {
 import { useRouter } from "expo-router";
 import * as Location from "expo-location";
 import { Audio } from "expo-av";
-import { createIncidentAPI, fetchIncidentAPI, resolveIncidentAPI, sendLocationAPI, IncidentResponse } from "../../src/services/api";
+import {
+  createIncidentAPI,
+  fetchIncidentAPI,
+  fetchLiveLocationStatusAPI,
+  resolveIncidentAPI,
+  sendLocationAPI,
+  setLiveSharingAPI,
+  IncidentResponse,
+} from "../../src/services/api";
+import {
+  buildLiveLocationPayload,
+  liveLocationController,
+  shouldCollectLocation,
+} from "../../src/services/live-location";
 import { offlineOutbox } from "../../src/services/offline-outbox";
 import { shakeDetector } from "../../src/services/shake-detector";
 import { useAuth } from "../../src/context/AuthContext";
@@ -33,11 +46,18 @@ import { locationTrailService, TrailPoint } from "../../src/services/location-tr
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { user, signOut } = useAuth();
+  const { user, session, signOut } = useAuth();
   const userDisplayName = user?.user_metadata?.display_name || user?.email?.split("@")[0] || "User";
   const [location, setLocation] = useState<{ latitude: number; longitude: number; accuracy?: number | null } | null>(null);
   const [activeIncident, setActiveIncident] = useState<IncidentResponse | null>(null);
   const activeIncidentRef = useRef<IncidentResponse | null>(null);
+  const [shareLocationEnabled, setShareLocationEnabled] = useState(false);
+  const [hasPendingLiveFix, setHasPendingLiveFix] = useState(false);
+  const [lastLiveSyncedAt, setLastLiveSyncedAt] = useState<string | null>(null);
+  const shareLocationEnabledRef = useRef(false);
+  const noInternetRef = useRef(false);
+  const sessionRef = useRef(session);
+  const userRef = useRef(user);
 
   // Modals & Live Travel Data
   const [showEvidenceModal, setShowEvidenceModal] = useState(false);
@@ -64,14 +84,44 @@ export default function HomeScreen() {
   const isSosFiringRef = useRef(false);
 
   useEffect(() => {
+    shareLocationEnabledRef.current = shareLocationEnabled;
+  }, [shareLocationEnabled]);
+
+  useEffect(() => {
+    noInternetRef.current = noInternet;
+  }, [noInternet]);
+
+  useEffect(() => {
+    sessionRef.current = session;
+    userRef.current = user;
+  }, [session, user]);
+
+  useEffect(() => {
+    activeIncidentRef.current = activeIncident;
+  }, [activeIncident]);
+
+  useEffect(() => {
     setupAccelerometer();
 
     // Initialize & load persistent offline outbox
     const initOutbox = async () => {
       const pending = await offlineOutbox.getPending();
       setPendingOutboxCount(pending.length);
+      const pendingFix = await liveLocationController.loadPendingFix();
+      setHasPendingLiveFix(Boolean(pendingFix));
     };
     initOutbox();
+
+    // Restore server-side normal live sharing toggle for authenticated non-demo sessions
+    const restoreLiveSharing = async () => {
+      const token = session?.access_token;
+      if (!token || token === "mock-demo-access-token") return;
+      const status = await fetchLiveLocationStatusAPI();
+      if (status?.is_sharing && status.mode === "normal") {
+        setShareLocationEnabled(true);
+      }
+    };
+    restoreLiveSharing();
 
     const unsubContacts = emergencyContactsService.subscribe(setEmergencyContacts);
     const unsubTrail = locationTrailService.subscribe(setLocationTrail);
@@ -108,6 +158,7 @@ export default function HomeScreen() {
             longitude: initial.coords.longitude,
             accuracy: initial.coords.accuracy,
           });
+          void syncLiveLocationFix(initial.coords);
         }
 
         subscription = await Location.watchPositionAsync(
@@ -124,6 +175,7 @@ export default function HomeScreen() {
               longitude: pos.coords.longitude,
               accuracy: pos.coords.accuracy,
             });
+            void syncLiveLocationFix(pos.coords);
           }
         );
       } catch (e) {
@@ -148,12 +200,70 @@ export default function HomeScreen() {
         if (synced && synced.length > 0) {
           setActiveIncident(synced[0]);
         }
+        const pendingFix = await liveLocationController.loadPendingFix();
+        if (pendingFix) {
+          const flushed = await liveLocationController.flushPendingFix(() => noInternetRef.current);
+          setHasPendingLiveFix(!flushed);
+          if (flushed) {
+            setLastLiveSyncedAt(new Date().toISOString());
+          }
+        }
       }
       const pending = await offlineOutbox.getPending();
       setPendingOutboxCount(pending.length);
     };
     handleReconnectionSync();
   }, [noInternet]);
+
+  const syncLiveLocationFix = async (coords: { latitude: number; longitude: number; accuracy?: number | null }) => {
+    const token = sessionRef.current?.access_token;
+    const currentUser = userRef.current;
+    const isSosActiveNow = Boolean(activeIncidentRef.current && activeIncidentRef.current.status !== "resolved");
+    if (!token || token === "mock-demo-access-token" || !currentUser?.id) return;
+    if (!shouldCollectLocation(isSosActiveNow, shareLocationEnabledRef.current)) return;
+
+    const payload = buildLiveLocationPayload(
+      {
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+        accuracy_m: coords.accuracy ?? null,
+        recorded_at: new Date().toISOString(),
+      },
+      isSosActiveNow ? "emergency" : "normal",
+      activeIncidentRef.current?.id ?? null
+    );
+
+    const { sent } = await liveLocationController.sendOrQueueFix(currentUser.id, payload, {
+      offlineSimulated: noInternetRef.current,
+      onQueueChanged: (hasPending) => setHasPendingLiveFix(hasPending),
+    });
+    if (sent) {
+      setLastLiveSyncedAt(new Date().toISOString());
+    } else if (!noInternetRef.current) {
+      liveLocationController.scheduleRetry(
+        (synced) => {
+          if (synced) {
+            setHasPendingLiveFix(false);
+            setLastLiveSyncedAt(new Date().toISOString());
+          }
+        },
+        () => noInternetRef.current
+      );
+    }
+  };
+
+  const handleToggleLiveShare = async (next: boolean) => {
+    setShareLocationEnabled(next);
+    shareLocationEnabledRef.current = next;
+    const token = sessionRef.current?.access_token;
+    if (!token || token === "mock-demo-access-token") return;
+    if (!noInternetRef.current) {
+      await setLiveSharingAPI(next);
+    }
+    if (next && location && gpsActive) {
+      await syncLiveLocationFix(location);
+    }
+  };
 
   // Poll active incident status from backend & fresh GPS coordinates
   useEffect(() => {
@@ -176,6 +286,7 @@ export default function HomeScreen() {
                   accuracy_m: fresh.coords.accuracy || 10,
                   captured_at: new Date().toISOString()
                 });
+                void syncLiveLocationFix(fresh.coords);
               }
             } catch (e) {
               if (location) {
@@ -554,6 +665,29 @@ export default function HomeScreen() {
           >
             <Text style={styles.offlineManageBtnText}>🗺️ Offline Maps</Text>
           </TouchableOpacity>
+        </View>
+
+        <View style={styles.liveShareToggleRow}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={styles.liveShareToggleTitle}>Share live location with guardians</Text>
+            <Text style={styles.liveShareToggleSub}>
+              {activeIncident && activeIncident.status !== "resolved"
+                ? "🚨 Emergency SOS sharing active in database"
+                : shareLocationEnabled
+                ? lastLiveSyncedAt
+                  ? "🟢 Syncing live position to guardian portal"
+                  : "🟢 Live sharing enabled"
+                : hasPendingLiveFix
+                ? "📡 Queued latest fix until network returns"
+                : "Off by default until SOS or toggled on"}
+            </Text>
+          </View>
+          <Switch
+            value={shareLocationEnabled}
+            onValueChange={handleToggleLiveShare}
+            trackColor={{ false: "#374151", true: "#10b981" }}
+            thumbColor={shareLocationEnabled ? "#ecfdf5" : "#9ca3af"}
+          />
         </View>
 
         <Text style={styles.coordText}>
@@ -1185,5 +1319,27 @@ const styles = StyleSheet.create({
     color: "#fca5a5",
     fontSize: 11,
     fontWeight: "700",
+  },
+  liveShareToggleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#0d1527",
+    borderWidth: 1,
+    borderColor: "#1e293b",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 10,
+  },
+  liveShareToggleTitle: {
+    color: "#FFFFFF",
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  liveShareToggleSub: {
+    color: "#94a3b8",
+    fontSize: 11,
+    marginTop: 2,
   }
 });
