@@ -16,6 +16,7 @@ from app.api.v1.incidents import router as incidents_router
 from app.api.v1.journeys import router as journeys_router
 from app.api.v1.locations import router as locations_router
 from app.api.v1.me import router as me_router
+from app.api.v1.safety_zones import router as safety_zones_router
 from app.core.config import settings
 from app.db.supabase import get_supabase_client
 
@@ -96,3 +97,4 @@ app.include_router(journeys_router, prefix=f"{settings.API_V1_STR}/journeys", ta
 app.include_router(locations_router, prefix=f"{settings.API_V1_STR}/locations", tags=["Live Locations"])
 app.include_router(devices_router, prefix=f"{settings.API_V1_STR}/devices", tags=["Devices"])
 app.include_router(me_router, prefix=settings.API_V1_STR, tags=["Profile"])
+app.include_router(safety_zones_router, prefix=f"{settings.API_V1_STR}/safety-zones", tags=["Safety Zones"])

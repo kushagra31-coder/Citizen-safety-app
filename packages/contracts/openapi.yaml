@@ -780,6 +780,89 @@ paths:
         '401': { $ref: '#/components/responses/UnauthorizedError' }
         '422': { $ref: '#/components/responses/BadRequestError' }
 
+  /safety-zones:
+    get:
+      summary: List active safety zones or query nearby zones using PostGIS
+      operationId: listSafetyZones
+      tags: [Safety Zones]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: lat
+          in: query
+          required: false
+          schema: { type: number, format: double, minimum: -90, maximum: 90 }
+        - name: lon
+          in: query
+          required: false
+          schema: { type: number, format: double, minimum: -180, maximum: 180 }
+        - name: radius_m
+          in: query
+          required: false
+          schema: { type: number, format: double, minimum: 50, maximum: 50000, default: 5000 }
+      responses:
+        '200':
+          description: Matching safety zones.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SafetyZoneListResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '422': { $ref: '#/components/responses/BadRequestError' }
+    post:
+      summary: Report a community safety zone, hazard, or safe haven
+      operationId: createSafetyZone
+      tags: [Safety Zones]
+      security: [{ BearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SafetyZoneCreateRequest' }
+      responses:
+        '201':
+          description: Created safety zone record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SafetyZoneResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '422': { $ref: '#/components/responses/BadRequestError' }
+
+  /safety-zones/{zone_id}/verify:
+    post:
+      summary: Verify a safety zone once per authenticated user
+      operationId: verifySafetyZone
+      tags: [Safety Zones]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: zone_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Updated safety zone record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SafetyZoneResponse' }
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+
+  /safety-zones/{zone_id}:
+    delete:
+      summary: Delete a safety zone created by the authenticated caller
+      operationId: deleteSafetyZone
+      tags: [Safety Zones]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: zone_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Deleted.
+        '401': { $ref: '#/components/responses/UnauthorizedError' }
+        '404': { $ref: '#/components/responses/NotFoundError' }
+
 components:
   securitySchemes:
     BearerAuth:
@@ -1348,6 +1431,55 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
+    SafetyZoneCreateRequest:
+      type: object
+      required: [report_type, title, latitude, longitude, severity]
+      properties:
+        zone_kind: { type: string, enum: [hazard, crowd_zone], default: hazard }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, maxLength: 500, default: "" }
+        latitude: { type: number, format: double, minimum: -90, maximum: 90 }
+        longitude: { type: number, format: double, minimum: -180, maximum: 180 }
+        radius_meters: { type: integer, minimum: 10, maximum: 10000, default: 150 }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, minimum: 0, maximum: 10, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+
+    SafetyZoneResponse:
+      type: object
+      required: [id, zone_kind, report_type, title, latitude, longitude, radius_meters, severity, verified_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        reporter_id: { type: string, format: uuid, nullable: true }
+        zone_kind: { type: string, enum: [hazard, crowd_zone] }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string }
+        description: { type: string }
+        latitude: { type: number, format: double }
+        longitude: { type: number, format: double }
+        radius_meters: { type: integer }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+        verified_count: { type: integer }
+        distance_meters: { type: number, format: double, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SafetyZoneListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SafetyZoneResponse' }
+
     DeviceListResponse:
       type: object
       required: [items]
@@ -1373,6 +1505,55 @@ components:
         phone_number: { type: string, nullable: true }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    SafetyZoneCreateRequest:
+      type: object
+      required: [report_type, title, latitude, longitude, severity]
+      properties:
+        zone_kind: { type: string, enum: [hazard, crowd_zone], default: hazard }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, maxLength: 500, default: "" }
+        latitude: { type: number, format: double, minimum: -90, maximum: 90 }
+        longitude: { type: number, format: double, minimum: -180, maximum: 180 }
+        radius_meters: { type: integer, minimum: 10, maximum: 10000, default: 150 }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, minimum: 0, maximum: 10, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+
+    SafetyZoneResponse:
+      type: object
+      required: [id, zone_kind, report_type, title, latitude, longitude, radius_meters, severity, verified_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        reporter_id: { type: string, format: uuid, nullable: true }
+        zone_kind: { type: string, enum: [hazard, crowd_zone] }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string }
+        description: { type: string }
+        latitude: { type: number, format: double }
+        longitude: { type: number, format: double }
+        radius_meters: { type: integer }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+        verified_count: { type: integer }
+        distance_meters: { type: number, format: double, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SafetyZoneListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SafetyZoneResponse' }
 
     GuardianRelationship:
       type: object
@@ -1525,6 +1706,55 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
+    SafetyZoneCreateRequest:
+      type: object
+      required: [report_type, title, latitude, longitude, severity]
+      properties:
+        zone_kind: { type: string, enum: [hazard, crowd_zone], default: hazard }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, maxLength: 500, default: "" }
+        latitude: { type: number, format: double, minimum: -90, maximum: 90 }
+        longitude: { type: number, format: double, minimum: -180, maximum: 180 }
+        radius_meters: { type: integer, minimum: 10, maximum: 10000, default: 150 }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, minimum: 0, maximum: 10, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+
+    SafetyZoneResponse:
+      type: object
+      required: [id, zone_kind, report_type, title, latitude, longitude, radius_meters, severity, verified_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        reporter_id: { type: string, format: uuid, nullable: true }
+        zone_kind: { type: string, enum: [hazard, crowd_zone] }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string }
+        description: { type: string }
+        latitude: { type: number, format: double }
+        longitude: { type: number, format: double }
+        radius_meters: { type: integer }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+        verified_count: { type: integer }
+        distance_meters: { type: number, format: double, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SafetyZoneListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SafetyZoneResponse' }
+
     DeviceListResponse:
       type: object
       required: [items]
@@ -1550,3 +1780,52 @@ components:
         phone_number: { type: string, nullable: true }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+
+    SafetyZoneCreateRequest:
+      type: object
+      required: [report_type, title, latitude, longitude, severity]
+      properties:
+        zone_kind: { type: string, enum: [hazard, crowd_zone], default: hazard }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string, minLength: 1, maxLength: 160 }
+        description: { type: string, maxLength: 500, default: "" }
+        latitude: { type: number, format: double, minimum: -90, maximum: 90 }
+        longitude: { type: number, format: double, minimum: -180, maximum: 180 }
+        radius_meters: { type: integer, minimum: 10, maximum: 10000, default: 150 }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, minimum: 0, maximum: 10, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+
+    SafetyZoneResponse:
+      type: object
+      required: [id, zone_kind, report_type, title, latitude, longitude, radius_meters, severity, verified_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        reporter_id: { type: string, format: uuid, nullable: true }
+        zone_kind: { type: string, enum: [hazard, crowd_zone] }
+        report_type:
+          type: string
+          enum: [DARK_STREET, HARASSMENT, POLICE_BOOTH, SAFE_HAVEN, SUSPICIOUS_ACTIVITY, CROWD_ZONE]
+        title: { type: string }
+        description: { type: string }
+        latitude: { type: number, format: double }
+        longitude: { type: number, format: double }
+        radius_meters: { type: integer }
+        severity: { type: string, enum: [LOW, MEDIUM, HIGH, SAFE] }
+        safety_score: { type: number, format: float, nullable: true }
+        density_level: { type: string, enum: [HIGH, MODERATE, LOW_DESERTED], nullable: true }
+        verified_count: { type: integer }
+        distance_meters: { type: number, format: double, nullable: true }
+        expires_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SafetyZoneListResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SafetyZoneResponse' }
