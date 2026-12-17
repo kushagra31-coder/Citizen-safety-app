@@ -52,7 +52,7 @@ jobs:
           HEAD_COMMIT_MSG: ${{ github.event.head_commit.message }}
           EXPO_PUBLIC_SUPABASE_URL: https://jbiqxixsrepbzdqpdnck.supabase.co
           EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_945jgkt3haqZmdHThqivXw_QUEio1hc
-          EXPO_PUBLIC_API_URL: https://jxfwb-116-75-213-182.free.pinggy.net/api/v1
+          EXPO_PUBLIC_API_URL: https://citizen-safety-api-igeo.onrender.com/api/v1
           EXPO_PUBLIC_MAP_STYLE_URL: https://tiles.openfreemap.org/styles/liberty
         run: |
           MSG="${HEAD_COMMIT_MSG:-$(git log -1 --pretty=%s)}"

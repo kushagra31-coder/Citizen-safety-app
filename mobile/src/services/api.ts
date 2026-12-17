@@ -18,7 +18,7 @@ const getApiBaseUrl = (): string => {
 
 const API_BASE_URL = getApiBaseUrl();
 
-export const DEFAULT_REQUEST_TIMEOUT_MS = 7000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 25000;
 
 /**
  * Fetch wrapper with AbortController timeout to prevent infinite UI loading hangs
