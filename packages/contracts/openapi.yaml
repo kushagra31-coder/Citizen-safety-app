@@ -33,6 +33,15 @@ paths:
               example:
                 status: "ok"
                 message: "Citizen Safety backend is alive"
+    head:
+      summary: Liveness probe (HEAD)
+      description: Lightweight HEAD liveness check for external uptime monitors.
+      operationId: headHealthLive
+      tags:
+        - Health
+      responses:
+        '200':
+          description: Service is healthy and responsive.
 
   /health/ready:
     get:
@@ -46,6 +55,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HealthResponse' }
+        '503': { description: Required database service is unavailable. }
+    head:
+      summary: Readiness probe (HEAD)
+      description: Lightweight HEAD readiness check for external uptime monitors.
+      operationId: headHealthReady
+      tags: [Health]
+      responses:
+        '200': { description: Required database dependency is available. }
         '503': { description: Required database service is unavailable. }
 
   /incidents:

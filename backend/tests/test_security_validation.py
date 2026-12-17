@@ -42,6 +42,9 @@ def test_security_headers_present_on_api_responses():
     assert res.headers.get("Referrer-Policy") == "no-referrer"
     assert res.headers.get("Cache-Control") == "no-store"
 
+    head_res = client.head("/api/v1/health/live")
+    assert head_res.status_code == 200
+
 
 def test_api_rejects_sqli_and_invalid_phone_in_guardian_invite():
     app.dependency_overrides[get_current_user] = lambda: {"sub": "user-1", "_token": "tok"}

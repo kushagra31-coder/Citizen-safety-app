@@ -5,7 +5,7 @@ import threading
 import time
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -126,6 +126,13 @@ def health_live():
     """
     return {"status": "ok", "message": "Citizen Safety backend is alive"}
 
+
+@app.head(f"{settings.API_V1_STR}/health/live", tags=["Health"], operation_id="headHealthLive")
+def health_live_head():
+    """HEAD liveness probe for external monitors such as UptimeRobot."""
+    return Response(status_code=200)
+
+
 @app.get(f"{settings.API_V1_STR}/health/ready", response_model=HealthResponse, tags=["Health"])
 def health_ready():
     """Readiness requires Supabase/PostgREST to answer; liveness does not."""
@@ -136,6 +143,13 @@ def health_ready():
         from fastapi import HTTPException
         raise HTTPException(status_code=503, detail="Required database service is unavailable.") from None
     return {"status": "ok", "message": "Required dependencies are available"}
+
+
+@app.head(f"{settings.API_V1_STR}/health/ready", tags=["Health"], operation_id="headHealthReady")
+def health_ready_head():
+    """HEAD readiness probe for external monitors such as UptimeRobot."""
+    health_ready()
+    return Response(status_code=200)
 
 app.include_router(incidents_router, prefix=f"{settings.API_V1_STR}/incidents", tags=["Incidents"])
 app.include_router(guardians_router, prefix=f"{settings.API_V1_STR}/guardians", tags=["Guardians"])
