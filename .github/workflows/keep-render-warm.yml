@@ -1,0 +1,24 @@
+name: Keep Render Backend Warm
+
+on:
+  schedule:
+    # Ping every 10 minutes to reduce Render free-tier cold starts.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: keep-render-warm
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    name: Ping Render Health Endpoints
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Warm Render backend and database readiness
+        run: |
+          curl -fsS --max-time 35 --retry 2 --retry-delay 5 "https://citizen-safety-api-igeo.onrender.com/api/v1/health/live"
+          echo ""
+          curl -fsS --max-time 35 --retry 1 --retry-delay 5 "https://citizen-safety-api-igeo.onrender.com/api/v1/health/ready"
+          echo ""
