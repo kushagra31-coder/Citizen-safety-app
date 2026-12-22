@@ -41,12 +41,21 @@ import { generateSecureUUID } from "../../src/utils/uuid";
 import {
   emergencyContactsService,
   EmergencyContact,
+  SosHandoffMode,
   buildSOSBroadcastMessage,
   callPhoneNumber,
   getAlertableRelationContacts,
   sendSMSToPhones,
+  setSosHandoffMode,
+  subscribeSosHandoffMode,
   triggerAutomaticRelationAlerts,
 } from "../../src/services/emergency-contacts";
+import {
+  DirectSosPermissionStatus,
+  getDirectSosPermissionStatus,
+  isDirectSosNativeAvailable,
+  requestDirectSosPermissions,
+} from "../../src/services/direct-sos";
 import { locationTrailService, TrailPoint } from "../../src/services/location-trail";
 
 export default function HomeScreen() {
@@ -68,8 +77,21 @@ export default function HomeScreen() {
   const [showEvidenceModal, setShowEvidenceModal] = useState(false);
   const [showLiveShareModal, setShowLiveShareModal] = useState(false);
   const [showHazardModal, setShowHazardModal] = useState(false);
-  const [autoContactOnSos, setAutoContactOnSos] = useState(true);
-  const [preferCallFirst, setPreferCallFirst] = useState(false);
+  const [mapInteracting, setMapInteracting] = useState(false);
+  const [sosHandoffMode, setSosHandoffModeState] = useState<SosHandoffMode>(() =>
+    isDirectSosNativeAvailable() ? "auto_silent" : "none"
+  );
+  const [lastHandoffTarget, setLastHandoffTarget] = useState<"auto_silent" | "silent_sms">(
+    "auto_silent"
+  );
+  const [directPerms, setDirectPerms] = useState<DirectSosPermissionStatus>({
+    nativeAvailable: isDirectSosNativeAvailable(),
+    sendSms: false,
+    callPhone: false,
+  });
+  const sosHandoffModeRef = useRef<SosHandoffMode>(
+    isDirectSosNativeAvailable() ? "auto_silent" : "none"
+  );
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
   const [safetyZones, setSafetyZones] = useState<SafetyHazardReport[]>([]);
   const [locationTrail, setLocationTrail] = useState<TrailPoint[]>([]);
@@ -91,6 +113,8 @@ export default function HomeScreen() {
   const holdTimerRef = useRef<any>(null);
   const progressAnim = useRef(new Animated.Value(0)).current;
   const isSosFiringRef = useRef(false);
+  const startCountdownRef = useRef<(triggerType?: "manual" | "shake" | "voice") => void>(() => {});
+  const fireSOSAlertRef = useRef<(triggerType?: "manual" | "shake" | "voice") => Promise<void>>(async () => {});
 
   useEffect(() => {
     shareLocationEnabledRef.current = shareLocationEnabled;
@@ -110,7 +134,28 @@ export default function HomeScreen() {
   }, [activeIncident]);
 
   useEffect(() => {
-    setupAccelerometer();
+    const unsubShake = shakeDetector.subscribeShake(() => {
+      if (!activeIncidentRef.current) {
+        router.navigate("/(tabs)" as any);
+        startCountdownRef.current("shake");
+      }
+    });
+    const unsubHandoff = subscribeSosHandoffMode((mode) => {
+      sosHandoffModeRef.current = mode;
+      setSosHandoffModeState(mode);
+      if (mode === "auto_silent" || mode === "silent_sms") {
+        setLastHandoffTarget(mode);
+      }
+    });
+
+    if (isDirectSosNativeAvailable()) {
+      void getDirectSosPermissionStatus().then((status) => {
+        setDirectPerms(status);
+        if (!status.sendSms || !status.callPhone) {
+          void requestDirectSosPermissions().then(setDirectPerms);
+        }
+      });
+    }
 
     // Initialize & load persistent offline outbox
     const initOutbox = async () => {
@@ -137,6 +182,8 @@ export default function HomeScreen() {
     void safetyRadarService.syncCommunityHazardsFromBackend().then(setSafetyZones);
 
     return () => {
+      unsubShake();
+      unsubHandoff();
       unsubContacts();
       unsubTrail();
       if (soundRef.current) {
@@ -322,20 +369,7 @@ export default function HomeScreen() {
     return () => clearInterval(interval);
   }, [activeIncident, noInternet, gpsActive, location]);
 
-  const setupAccelerometer = async () => {
-    await shakeDetector.start({
-      threshold: 3.0,
-      requiredPeaks: 2,
-      windowMs: 1500,
-      cooldownMs: 5000,
-      onShakeDetected: () => {
-        // Use ref to avoid stale closure capturing initial null value
-        if (!activeIncidentRef.current) {
-          startCountdown("shake");
-        }
-      }
-    });
-  };
+  // Shake subscription is managed cleanly by shakeDetector.subscribeShake in useEffect above.
 
   const toggleSiren = async () => {
     try {
@@ -395,7 +429,7 @@ export default function HomeScreen() {
         if (prev <= 1) {
           clearInterval(countdownTimerRef.current);
           setShowCountdown(false);
-          fireSOSAlert(triggerType);
+          void fireSOSAlertRef.current(triggerType);
           return 0;
         }
         return prev - 1;
@@ -452,14 +486,15 @@ export default function HomeScreen() {
       };
       setActiveIncident(offlineIncident);
       activeIncidentRef.current = offlineIncident;
-      if (autoContactOnSos) {
+      const activeHandoff = sosHandoffModeRef.current;
+      if (activeHandoff !== "none") {
         void triggerAutomaticRelationAlerts({
           latitude: gpsActive ? location?.latitude : undefined,
           longitude: gpsActive ? location?.longitude : undefined,
           incidentId: clientEventId,
           senderName: userDisplayName,
           locationTrail,
-          preferCallFirst,
+          handoffMode: activeHandoff,
         });
       }
       return;
@@ -484,14 +519,15 @@ export default function HomeScreen() {
       activeIncidentRef.current = localIncident;
     }
 
-    if (autoContactOnSos) {
+    const activeHandoff = sosHandoffModeRef.current;
+    if (activeHandoff !== "none") {
       void triggerAutomaticRelationAlerts({
         latitude: gpsActive ? location?.latitude : undefined,
         longitude: gpsActive ? location?.longitude : undefined,
         incidentId: res?.id || clientEventId,
         senderName: userDisplayName,
         locationTrail,
-        preferCallFirst,
+        handoffMode: activeHandoff,
       });
     }
   } catch (err) {
@@ -503,6 +539,9 @@ export default function HomeScreen() {
     }, 1200);
   }
 };
+
+  startCountdownRef.current = startCountdown;
+  fireSOSAlertRef.current = fireSOSAlert;
 
   const handleResolveIncident = async () => {
     if (activeIncident && activeIncident.id) {
@@ -522,7 +561,11 @@ export default function HomeScreen() {
   });
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.contentContainer}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.contentContainer}
+      scrollEnabled={!mapInteracting}
+    >
       {/* Brand Header */}
       <View style={styles.headerRow}>
         <View style={styles.brandContainer}>
@@ -578,24 +621,67 @@ export default function HomeScreen() {
         <View style={[styles.simulatorRow, { marginTop: 10 }]}>
           <View style={styles.toggleGroup}>
             <Text style={styles.greenDot}>📞</Text>
-            <Text style={styles.toggleLabel}>Auto-SMS & Call on SOS</Text>
+            <Text style={styles.toggleLabel}>Hands-Free SOS</Text>
             <Switch
-              value={autoContactOnSos}
-              onValueChange={setAutoContactOnSos}
+              value={sosHandoffMode !== "none"}
+              onValueChange={async (enabled) => {
+                if (enabled) {
+                  if (isDirectSosNativeAvailable() && (!directPerms.sendSms || !directPerms.callPhone)) {
+                    const updated = await requestDirectSosPermissions();
+                    setDirectPerms(updated);
+                  }
+                  await setSosHandoffMode(lastHandoffTarget);
+                } else {
+                  await setSosHandoffMode("none");
+                }
+              }}
               trackColor={{ false: "#374151", true: "#ec4899" }}
-              thumbColor={autoContactOnSos ? "#fdf2f8" : "#9ca3af"}
+              thumbColor={sosHandoffMode !== "none" ? "#fdf2f8" : "#9ca3af"}
             />
           </View>
           <TouchableOpacity
-            onPress={() => setPreferCallFirst((p) => !p)}
+            onPress={async () => {
+              const order: SosHandoffMode[] = isDirectSosNativeAvailable()
+                ? ["auto_silent", "silent_sms", "none"]
+                : ["call", "sms", "none"];
+              const idx = order.indexOf(sosHandoffMode);
+              const next = order[(idx + 1) % order.length];
+              if (next !== "none" && isDirectSosNativeAvailable() && (!directPerms.sendSms || !directPerms.callPhone)) {
+                const updated = await requestDirectSosPermissions();
+                setDirectPerms(updated);
+              }
+              if (next === "auto_silent" || next === "silent_sms") {
+                setLastHandoffTarget(next);
+              }
+              await setSosHandoffMode(next);
+            }}
             style={styles.callModePill}
             activeOpacity={0.8}
           >
             <Text style={styles.callModePillText}>
-              {preferCallFirst ? "Order: Call First" : "Order: SMS → Call"}
+              {sosHandoffMode === "auto_silent"
+                ? "Auto: Silent SMS + Call"
+                : sosHandoffMode === "silent_sms"
+                ? "Auto: Silent SMS Only"
+                : sosHandoffMode === "call"
+                ? "Handoff: Call Only"
+                : sosHandoffMode === "sms"
+                ? "Handoff: SMS Only"
+                : "Stay in App (Push)"}
             </Text>
           </TouchableOpacity>
         </View>
+        {directPerms.nativeAvailable && (!directPerms.sendSms || !directPerms.callPhone) && (
+          <TouchableOpacity
+            onPress={() => void requestDirectSosPermissions().then(setDirectPerms)}
+            style={[styles.callModePill, { marginTop: 8, alignSelf: "flex-start", borderColor: "#f59e0b" }]}
+            activeOpacity={0.8}
+          >
+            <Text style={[styles.callModePillText, { color: "#fde68a" }]}>
+              🔓 Tap to allow Hands-Free SMS & Direct Call ({!directPerms.sendSms ? "SMS" : ""}{!directPerms.sendSms && !directPerms.callPhone ? " + " : ""}{!directPerms.callPhone ? "Call" : ""})
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Status Banner */}
@@ -781,9 +867,10 @@ export default function HomeScreen() {
           locationTrail={locationTrail}
           safetyZones={safetyZones}
           isSosActive={!!activeIncident && activeIncident.status !== "resolved"}
-          height={290}
+          height={310}
           onOpenMapManager={() => router.push("/offline-maps" as any)}
           onSendLocation={() => setShowLiveShareModal(true)}
+          onInteractionChange={setMapInteracting}
         />
 
         {/* Quick Action Buttons */}

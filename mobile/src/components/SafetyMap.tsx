@@ -17,6 +17,7 @@ export interface SafetyMapProps {
   height?: number;
   onOpenMapManager?: () => void;
   onSendLocation?: () => void;
+  onInteractionChange?: (interacting: boolean) => void;
 }
 
 /**

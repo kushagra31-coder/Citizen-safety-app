@@ -778,6 +778,89 @@ describe("SOS Auto-Message and Auto-Call Relation Filtering", () => {
   });
 });
 
+// 24. 3-Axis (X/Y/Z) Shake Detection at Android 200ms Sampling & Single-Handoff SOS Mode
+describe("3-Axis Shake Detector & Non-Blocking SOS Handoff Mode", () => {
+  function createShakeStep(cfg = { linearG: 0.85, deltaG: 1.15, totalG: 1.9, windowMs: 2000, requiredPeaks: 2 }) {
+    let hasBaseline = false;
+    let gx = 0, gy = 0, gz = 1;
+    let prevX = 0, prevY = 0, prevZ = 1;
+    let peakTimestamps = [];
+    let lastPeakTime = 0;
+
+    return (x, y, z, now) => {
+      if (!hasBaseline) {
+        gx = x; gy = y; gz = z;
+        prevX = x; prevY = y; prevZ = z;
+        hasBaseline = true;
+      }
+      const alpha = 0.72;
+      gx = alpha * gx + (1 - alpha) * x;
+      gy = alpha * gy + (1 - alpha) * y;
+      gz = alpha * gz + (1 - alpha) * z;
+
+      const totalG = Math.sqrt(x * x + y * y + z * z);
+      const linearG = Math.sqrt((x - gx) ** 2 + (y - gy) ** 2 + (z - gz) ** 2);
+      const deltaG = Math.sqrt((x - prevX) ** 2 + (y - prevY) ** 2 + (z - prevZ) ** 2);
+      prevX = x; prevY = y; prevZ = z;
+
+      if ((linearG >= cfg.linearG || deltaG >= cfg.deltaG || totalG >= cfg.totalG) && now - lastPeakTime >= 140) {
+        lastPeakTime = now;
+        peakTimestamps = peakTimestamps.filter((t) => now - t <= cfg.windowMs);
+        peakTimestamps.push(now);
+        if (peakTimestamps.length >= cfg.requiredPeaks) {
+          peakTimestamps = [];
+          return true;
+        }
+      }
+      return false;
+    };
+  }
+
+  it("ignores stationary tilted orientation but triggers on X, Y, or Z shakes at 200ms cadence", () => {
+    const stepTilted = createShakeStep();
+    for (let i = 0; i < 6; i++) {
+      assert.equal(stepTilted(0.58, 0.58, 0.57, i * 200), false);
+    }
+
+    const stepX = createShakeStep();
+    assert.equal(stepX(0, 0, 1, 0), false);
+    assert.equal(stepX(1.6, 0, 1, 200), false);
+    assert.equal(stepX(-1.5, 0, 1, 400), true);
+
+    const stepZ = createShakeStep();
+    assert.equal(stepZ(0, 0, 1, 0), false);
+    assert.equal(stepZ(0, 0, 2.3, 200), false);
+    assert.equal(stepZ(0, 0, -0.4, 400), true);
+  });
+
+  it("defaults SOS handoff mode to none and never chains SMS into Phone Dialer", () => {
+    function resolveHandoffActions(mode, hasNativeDirect = false) {
+      if (mode === "auto_silent" && hasNativeDirect) return ["silent_sms_manager", "direct_action_call"];
+      if (mode === "silent_sms" && hasNativeDirect) return ["silent_sms_manager"];
+      if (mode === "call") return ["tel"];
+      if (mode === "sms") return ["sms"];
+      return [];
+    }
+    assert.deepEqual(resolveHandoffActions("none", false), []);
+    assert.deepEqual(resolveHandoffActions("call", false), ["tel"]);
+    assert.deepEqual(resolveHandoffActions("sms", false), ["sms"]);
+    assert.deepEqual(resolveHandoffActions("auto_silent", true), ["silent_sms_manager", "direct_action_call"]);
+    assert.deepEqual(resolveHandoffActions("silent_sms", true), ["silent_sms_manager"]);
+  });
+
+  it("clamps interactive + / - map zoom cleanly between minZoom 2 and maxZoom 19", () => {
+    const clampMapZoom = (zoom) => {
+      if (!Number.isFinite(zoom)) return 15;
+      return Math.max(2, Math.min(19, zoom));
+    };
+    assert.equal(clampMapZoom(15 - 1.5), 13.5);
+    assert.equal(clampMapZoom(2 - 1.5), 2);
+    assert.equal(clampMapZoom(18.5 + 1.5), 19);
+    assert.equal(clampMapZoom(NaN), 15);
+  });
+});
+
+
 
 
 

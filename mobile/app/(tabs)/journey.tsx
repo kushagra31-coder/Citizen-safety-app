@@ -65,6 +65,7 @@ export default function JourneyScreen() {
   } | null>(null);
   const [routeType, setRouteType] = useState<"SAFEST" | "FASTEST">("SAFEST");
   const [showHazardModal, setShowHazardModal] = useState(false);
+  const [mapInteracting, setMapInteracting] = useState(false);
 
   const loadJourneysAndGuardians = async () => {
     setIsLoading(true);
@@ -289,7 +290,11 @@ export default function JourneyScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      scrollEnabled={!mapInteracting}
+    >
       <Text style={styles.stepBadge}>LIVE POSTGIS SAFETY ROUTING & GUARDIAN SYNC</Text>
 
       <Text style={styles.title}>Safe Route & Commute 🚗</Text>
@@ -316,8 +321,9 @@ export default function JourneyScreen() {
           routeColor={routeType === "SAFEST" ? "#10b981" : "#f59e0b"}
           destination={destCoord}
           safetyZones={safetyZones}
-          height={240}
+          height={260}
           onOpenMapManager={() => router.push("/offline-maps" as any)}
+          onInteractionChange={setMapInteracting}
         />
 
         <View style={styles.mapActionRow}>
