@@ -1,56 +1,43 @@
-# Welcome to your Expo app 👋
+# Citizen Safety (SHEild-AI)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).(expo go)
+Emergency SOS, Safe Journey tracking, and guardian alert platform built with **Expo SDK 54 (React Native / TypeScript)**, **FastAPI**, **Supabase (PostgreSQL + RLS)**, **MapLibre**, and **Firebase Cloud Messaging (FCM)**.
 
-## Get started
+Read [ORCHESTRATOR.md](./ORCHESTRATOR.md) and [AGENTS.md](./AGENTS.md) before modifying code.
 
-1. Install dependencies
+---
 
-   ```bash
-   npm install
-   ```
+## Alert Delivery Tiers (Zero-Permission First)
 
-2. Start the app
+Citizen Safety is usable immediately after install with **zero sensitive Android SMS/Call permissions**:
 
-   ```bash
-   npx expo start
-   ```
+- **Tier 0 (Default, no special permissions):** Backend incident record + FCM push notifications to linked guardians + guardian acknowledgement timeline.
+- **Tier 1 (Server-side SMS):** Backend SMS dispatch via configurable adapter (`MockSmsProvider` default; `Fast2SMS`, `MSG91`, or `Twilio` configured only via Render env vars — zero API keys in mobile).
+- **Tier 2 (Offline fallback, no SMS permission):** In-app SMS composer (`sms:`), guardian dialer (`tel:`), and one-tap **Call 112 (opens dialer)** shortcut.
+- **Tier 3 (Optional Hands-Free mode):** Native [`DirectSosModule.kt`](./mobile/android/app/src/main/java/com/sheildai/mobile/DirectSosModule.kt) background `SmsManager` + direct `ACTION_CALL` with carrier receipts, enabled only if the user completes the guided **Hands-Free Wizard**.
 
-In the output, you'll find options to open the app in a
+---
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+## Installing Citizen Safety on Android
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+### Option 1: Google Play Testing Track *(Recommended)*
+- Installing from the **Google Play Internal / Closed Testing link** avoids Android's sideload Play Protect warning and **Restricted Settings** block because Android trusts Play Store installs (`com.android.vending`).
+- See [docs/PLAY_STORE_RELEASE.md](./docs/PLAY_STORE_RELEASE.md) for Play Console setup, target API 36 planning, and permission declaration trade-offs.
 
-## Get a fresh project
+### Option 2: Sideloading the Demo APK (GitHub Releases Only)
+1. Download the APK **only** from the official **GitHub Releases** page of `kushagra31-coder/Citizen-safety-app` (or the verified EAS build page shared by the maintainers) and verify the published **SHA-256** checksum before installing.
+2. **Play Protect warning:** Sideloaded builds that declare `SEND_SMS` may trigger a Google Play Protect prompt during install. Verify the APK source & SHA-256 first, and **always turn Google Play Protect back ON immediately after installing** — never leave Play Protect turned off permanently.
+3. **Allow Restricted Settings (only needed for optional Tier 3 Hands-Free SMS/Calling on Android 13+):**
+   - If you only use Cloud Push + Server SMS + Offline SMS Composer / 112 Dialer, skip this step completely.
+   - To enable optional background silent SMS (or unblock notifications if Android muted them), open **Enable hands-free** inside the app to follow the guided steps:
+     **Android Settings → Apps → Citizen Safety → `⋮` (top-right menu) → Allow restricted settings**, then return to the app and tap **"I've done it — check again"**.
 
-When you're ready, run:
+---
 
-```bash
-npm run reset-project
-```
+## Development & Verification Commands
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+- **Mobile Typecheck:** `cd mobile && npm run typecheck`
+- **Mobile Unit Tests:** `cd mobile && npm test`
+- **Backend Tests:** `cd backend && python -m pytest -q`
+- **Android Preview APK:** `cd mobile && eas build -p android --profile preview`
 
-### Other setup steps
-
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
-
-## Learn more
-
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+See also: [architecture.md](./architecture.md), [design.md](./design.md), [docs/backend-runbook.md](./docs/backend-runbook.md), [docs/mobile-testing.md](./docs/mobile-testing.md), and [docs/PLAY_STORE_RELEASE.md](./docs/PLAY_STORE_RELEASE.md).
