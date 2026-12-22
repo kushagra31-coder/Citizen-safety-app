@@ -12,8 +12,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.telephony.SmsManager
 import android.telephony.SubscriptionManager
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -85,6 +87,43 @@ class DirectSosModule(reactContext: ReactApplicationContext) :
         return Triple(fallback, invalidSubId, "system_default")
     }
 
+    private fun readInstallSourceInfo(): Triple<String, String, Boolean> {
+        val installerPkg = try {
+            val pm = reactApplicationContext.packageManager
+            val pkg = reactApplicationContext.packageName
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val info = pm.getInstallSourceInfo(pkg)
+                info.installingPackageName ?: info.initiatingPackageName ?: ""
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstallerPackageName(pkg) ?: ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+        return when {
+            installerPkg == "com.android.vending" -> Triple(installerPkg, "play_store", false)
+            installerPkg.isNotEmpty() -> Triple(installerPkg, "sideload_installer", true)
+            else -> Triple("", "sideload_unknown", true)
+        }
+    }
+
+    private fun areNotificationsEnabledCompat(): Boolean {
+        return try {
+            NotificationManagerCompat.from(reactApplicationContext).areNotificationsEnabled()
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun isPostNotificationsGranted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            isPermissionGranted("android.permission.POST_NOTIFICATIONS")
+        } else {
+            areNotificationsEnabledCompat()
+        }
+    }
+
     @ReactMethod
     fun hasDirectPermissions(promise: Promise) {
         val defaultSubId = try {
@@ -92,12 +131,59 @@ class DirectSosModule(reactContext: ReactApplicationContext) :
         } catch (_: Exception) {
             SubscriptionManager.INVALID_SUBSCRIPTION_ID
         }
+        val (installerPkg, installSource, isSideloaded) = readInstallSourceInfo()
         val result = Arguments.createMap().apply {
             putBoolean("sendSms", isPermissionGranted(Manifest.permission.SEND_SMS))
             putBoolean("callPhone", isPermissionGranted(Manifest.permission.CALL_PHONE))
+            putBoolean("notificationsEnabled", areNotificationsEnabledCompat())
+            putBoolean("postNotificationsGranted", isPostNotificationsGranted())
             putInt("defaultSmsSubscriptionId", defaultSubId)
+            putString("installerPackage", installerPkg)
+            putString("installSource", installSource)
+            putBoolean("isSideloaded", isSideloaded)
+            putInt("androidApiLevel", Build.VERSION.SDK_INT)
         }
         promise.resolve(result)
+    }
+
+    @ReactMethod
+    fun getInstallAndPermissionState(promise: Promise) {
+        hasDirectPermissions(promise)
+    }
+
+    @ReactMethod
+    fun openAppInfoSettings(promise: Promise) {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", reactApplicationContext.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactApplicationContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("OPEN_APP_INFO_FAILED", e.message ?: "Unable to open App Info settings", e)
+        }
+    }
+
+    @ReactMethod
+    fun openNotificationSettings(promise: Promise) {
+        try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(Settings.EXTRA_APP_PACKAGE, reactApplicationContext.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", reactApplicationContext.packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            reactApplicationContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (_: Exception) {
+            openAppInfoSettings(promise)
+        }
     }
 
     private data class RecipientTrack(

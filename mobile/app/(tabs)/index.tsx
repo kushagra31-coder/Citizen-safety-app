@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
-  Linking,
   Modal,
   ScrollView,
   StyleSheet,
@@ -37,6 +36,7 @@ import { EvidenceRecorderModal } from "../../src/components/EvidenceRecorderModa
 import { LiveShareModal } from "../../src/components/LiveShareModal";
 import { ReportHazardModal } from "../../src/components/ReportHazardModal";
 import { DiagnosticsModal } from "../../src/components/DiagnosticsModal";
+import { HandsFreeWizardModal } from "../../src/components/HandsFreeWizardModal";
 import {
   MidnightSOSControl,
   SosControlState,
@@ -59,7 +59,6 @@ import {
 } from "../../src/services/emergency-contacts";
 import {
   isDirectSosNativeAvailable,
-  requestDirectSosPermissions,
 } from "../../src/services/direct-sos";
 import {
   sosDiagnostics,
@@ -98,6 +97,8 @@ export default function HomeScreen() {
   const [showLiveShareModal, setShowLiveShareModal] = useState(false);
   const [showHazardModal, setShowHazardModal] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [showHandsFreeWizard, setShowHandsFreeWizard] = useState(false);
+  const [wizardInitialTab, setWizardInitialTab] = useState<"setup" | "install_safety">("setup");
   const [mapInteracting, setMapInteracting] = useState(false);
 
   const [sosHandoffMode, setSosHandoffModeState] = useState<SosHandoffMode>("none");
@@ -559,9 +560,9 @@ export default function HomeScreen() {
     hasContacts: alertableContacts.length > 0,
   });
 
-  const handleOpenHandsFreeSetup = async () => {
-    await requestDirectSosPermissions();
-    await resolveAndSyncHandoffMode();
+  const handleOpenHandsFreeSetup = (initialTab: "setup" | "install_safety" = "setup") => {
+    setWizardInitialTab(initialTab);
+    setShowHandsFreeWizard(true);
   };
 
   const sosState: SosControlState = showCountdown
@@ -706,7 +707,7 @@ export default function HomeScreen() {
             </Text>
             <View style={styles.degradedBtns}>
               <TouchableOpacity
-                onPress={() => void handleOpenHandsFreeSetup()}
+                onPress={() => handleOpenHandsFreeSetup("setup")}
                 style={styles.infoBtnPrimary}
                 accessibilityRole="button"
                 accessibilityLabel="Enable hands-free alerts"
@@ -720,6 +721,29 @@ export default function HomeScreen() {
                 accessibilityLabel="Dismiss optional hands-free card"
               >
                 <Text style={styles.degradedBtnSecondaryText}>Not now</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Non-blocking guidance if Android blocked incoming notifications */}
+      {!diag.notificationsEnabled ? (
+        <View style={styles.handsFreeInfoCard}>
+          <Ionicons name="notifications-off-outline" size={20} color={Colors.warning} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.handsFreeTitle}>Incoming SOS alerts may be muted</Text>
+            <Text style={styles.handsFreeSub}>
+              Android blocked notifications for this install. Allow Restricted Settings or Notifications so guardian alerts ring.
+            </Text>
+            <View style={styles.degradedBtns}>
+              <TouchableOpacity
+                onPress={() => handleOpenHandsFreeSetup("setup")}
+                style={styles.infoBtnPrimary}
+                accessibilityRole="button"
+                accessibilityLabel="Fix notification permission"
+              >
+                <Text style={styles.infoBtnPrimaryText}>Fix notifications</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -826,8 +850,18 @@ export default function HomeScreen() {
               ? "Opens dialer on SOS (requires tap to call)."
               : sosHandoffMode === "sms"
               ? "Opens SMS composer on SOS (requires tap to send)."
-              : "Backend push alert only (no automatic SMS or call)."}
+              : "Cloud push & server alerts active (no device SMS permission required)."}
           </Text>
+          <TouchableOpacity
+            onPress={() => handleOpenHandsFreeSetup("setup")}
+            style={styles.modeGuideLink}
+            accessibilityRole="button"
+            accessibilityLabel="Open hands-free and install safety guide"
+          >
+            <Text style={styles.modeGuideLinkText}>
+              {smsIsSilentReady ? "Hands-free & install guide" : "Configure hands-free SMS guide"}
+            </Text>
+          </TouchableOpacity>
         </View>
         <TouchableOpacity
           onPress={async () => {
@@ -978,16 +1012,17 @@ export default function HomeScreen() {
         </View>
       </View>
 
-      {/* Subtle version footer — long-press opens hidden Diagnostics & Dev Simulators */}
+      {/* Subtle version footer — tap About/install guide, long-press opens hidden Diagnostics */}
       <TouchableOpacity
+        onPress={() => handleOpenHandsFreeSetup("install_safety")}
         onLongPress={() => setShowDiagnostics(true)}
         delayLongPress={600}
         style={styles.versionFooter}
         accessibilityRole="button"
-        accessibilityLabel={`Citizen Safety version ${APP_VERSION}. Long press to open diagnostics`}
+        accessibilityLabel={`Citizen Safety version ${APP_VERSION}. Tap for install safety guide or long press for diagnostics`}
       >
         <Text style={styles.versionText}>
-          Citizen Safety v{APP_VERSION} (runtime {APP_RUNTIME_VERSION})
+          Citizen Safety v{APP_VERSION} (runtime {APP_RUNTIME_VERSION}) • Install & safety guide
         </Text>
       </TouchableOpacity>
 
@@ -1058,6 +1093,12 @@ export default function HomeScreen() {
       <DiagnosticsModal
         visible={showDiagnostics}
         onClose={() => setShowDiagnostics(false)}
+      />
+
+      <HandsFreeWizardModal
+        visible={showHandsFreeWizard}
+        onClose={() => setShowHandsFreeWizard(false)}
+        initialTab={wizardInitialTab}
       />
     </ScrollView>
   );
@@ -1285,6 +1326,8 @@ const styles = StyleSheet.create({
   modeTextWrap: { flex: 1 },
   modeTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: "700" },
   modeSub: { color: Colors.textSecondary, fontSize: 12, marginTop: 2 },
+  modeGuideLink: { marginTop: Spacing.xs, paddingVertical: 6 },
+  modeGuideLinkText: { color: Colors.primary, fontSize: 12, fontWeight: "700" },
   modePill: {
     minHeight: TouchTarget.min,
     paddingHorizontal: Spacing.md,

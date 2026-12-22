@@ -7,7 +7,6 @@ import {
   ScrollView,
   StyleSheet,
   Switch,
-  Linking,
   SafeAreaView,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
@@ -20,7 +19,11 @@ import {
 } from "../services/sos-diagnostics";
 import { checkBackendHealthAPI } from "../services/api";
 import { resolveAndSyncHandoffMode } from "../services/emergency-contacts";
-import { requestDirectSosPermissions } from "../services/direct-sos";
+import {
+  openAppInfoSettingsNative,
+  openNotificationSettingsNative,
+  requestDirectSosPermissions,
+} from "../services/direct-sos";
 
 interface DiagnosticsModalProps {
   visible: boolean;
@@ -99,6 +102,20 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ visible, onC
               tone={snap.callPhoneGranted ? "ok" : "warn"}
             />
             <Row
+              label="Install source"
+              value={
+                snap.installSource === "play_store"
+                  ? "Play Store (com.android.vending)"
+                  : `${snap.installSource}${snap.androidApiLevel ? ` (API ${snap.androidApiLevel})` : ""}`
+              }
+              tone={snap.installSource === "play_store" ? "ok" : undefined}
+            />
+            <Row
+              label="Notifications enabled"
+              value={snap.notificationsEnabled ? "Enabled" : "Blocked"}
+              tone={snap.notificationsEnabled ? "ok" : "warn"}
+            />
+            <Row
               label="Default SMS SIM sub ID"
               value={
                 snap.defaultSmsSubscriptionId && snap.defaultSmsSubscriptionId > 0
@@ -126,13 +143,22 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ visible, onC
                 <Text style={styles.primaryBtnText}>Request permissions</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => void Linking.openSettings()}
+                onPress={() => void openAppInfoSettingsNative()}
                 style={styles.secondaryBtn}
                 accessibilityRole="button"
-                accessibilityLabel="Open Android app settings"
+                accessibilityLabel="Open Android App Info settings"
               >
                 <Ionicons name="settings-outline" size={18} color={Colors.textPrimary} />
-                <Text style={styles.secondaryBtnText}>Settings</Text>
+                <Text style={styles.secondaryBtnText}>App Info</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => void openNotificationSettingsNative()}
+                style={styles.secondaryBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Open Android Notification settings"
+              >
+                <Ionicons name="notifications-outline" size={18} color={Colors.textPrimary} />
+                <Text style={styles.secondaryBtnText}>Notifs</Text>
               </TouchableOpacity>
             </View>
           </View>

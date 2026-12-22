@@ -2,7 +2,6 @@ import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Linking,
   Modal,
   ScrollView,
   StyleSheet,
@@ -22,15 +21,14 @@ import {
   callPhoneNumber,
   emergencyContactsService,
   maskPhoneNumber,
-  resolveAndSyncHandoffMode,
   sendSMSToPhones,
   sendWhatsAppToPhone,
 } from "../../src/services/emergency-contacts";
-import { requestDirectSosPermissions } from "../../src/services/direct-sos";
 import {
   sosDiagnostics,
   SosDiagnosticsSnapshot,
 } from "../../src/services/sos-diagnostics";
+import { HandsFreeWizardModal } from "../../src/components/HandsFreeWizardModal";
 import { useAuth } from "../../src/context/AuthContext";
 import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
@@ -45,6 +43,7 @@ export default function GuardiansScreen() {
   const [acceptingInvite, setAcceptingInvite] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [showHandsFreeWizard, setShowHandsFreeWizard] = useState(false);
 
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -258,13 +257,10 @@ export default function GuardiansScreen() {
             </Text>
             <View style={styles.inlineRow}>
               <TouchableOpacity
-                onPress={async () => {
-                  await requestDirectSosPermissions();
-                  await resolveAndSyncHandoffMode();
-                }}
+                onPress={() => setShowHandsFreeWizard(true)}
                 style={styles.infoPrimaryBtn}
                 accessibilityRole="button"
-                accessibilityLabel="Enable hands-free alerts"
+                accessibilityLabel="Open guided hands-free setup wizard"
               >
                 <Text style={styles.primaryBtnText}>Enable hands-free</Text>
               </TouchableOpacity>
@@ -512,6 +508,11 @@ export default function GuardiansScreen() {
           </View>
         </View>
       </Modal>
+      <HandsFreeWizardModal
+        visible={showHandsFreeWizard}
+        onClose={() => setShowHandsFreeWizard(false)}
+        initialTab="setup"
+      />
     </ScrollView>
   );
 }

@@ -1101,6 +1101,100 @@ describe("Tiered Alert Architecture & Restricted Settings Evaluator", () => {
   });
 });
 
+// 27. Hands-Free Wizard State Machine & Auto-Block Detection
+describe("Guided Hands-Free Wizard State Machine", () => {
+  function computeStep(input) {
+    if (!input.nativeModuleAvailable) return "module_unavailable";
+    if (input.sendSmsGranted && input.callPhoneGranted && input.notificationsEnabled) return "complete";
+    const needsRestricted = input.isSideloaded && (input.androidApiLevel === 0 || input.androidApiLevel >= 33);
+    if (needsRestricted && !input.sendSmsGranted && (input.restrictedAutoBlockedDetected || !input.userConfirmedRestrictedStep)) {
+      return "explain_sideload_restricted";
+    }
+    if (!input.sendSmsGranted || !input.callPhoneGranted) {
+      if (input.sendSmsGranted && !input.callPhoneGranted && input.notificationsEnabled) return "partial_ready";
+      return "request_permissions";
+    }
+    if (!input.notificationsEnabled) return "notifications_blocked";
+    return "complete";
+  }
+
+  function detectAutoBlock(before, after, elapsedMs) {
+    if (!before.isSideloaded || (before.androidApiLevel > 0 && before.androidApiLevel < 33)) return false;
+    return !before.sendSmsGranted && !after.sendSmsGranted && elapsedMs < 450;
+  }
+
+  it("guides sideloaded Android 13+ installs through Restricted Settings before prompting", () => {
+    const step1 = computeStep({
+      nativeModuleAvailable: true,
+      isSideloaded: true,
+      androidApiLevel: 35,
+      sendSmsGranted: false,
+      callPhoneGranted: false,
+      notificationsEnabled: false,
+      userConfirmedRestrictedStep: false,
+    });
+    assert.equal(step1, "explain_sideload_restricted");
+
+    const step2 = computeStep({
+      nativeModuleAvailable: true,
+      isSideloaded: true,
+      androidApiLevel: 35,
+      sendSmsGranted: false,
+      callPhoneGranted: false,
+      notificationsEnabled: true,
+      userConfirmedRestrictedStep: true,
+    });
+    assert.equal(step2, "request_permissions");
+  });
+
+  it("requests permissions directly on Play Store installs and routes blocked notifications cleanly", () => {
+    assert.equal(
+      computeStep({
+        nativeModuleAvailable: true,
+        isSideloaded: false,
+        androidApiLevel: 35,
+        sendSmsGranted: false,
+        callPhoneGranted: false,
+        notificationsEnabled: true,
+        userConfirmedRestrictedStep: false,
+      }),
+      "request_permissions"
+    );
+
+    assert.equal(
+      computeStep({
+        nativeModuleAvailable: true,
+        isSideloaded: true,
+        androidApiLevel: 35,
+        sendSmsGranted: true,
+        callPhoneGranted: true,
+        notificationsEnabled: false,
+        userConfirmedRestrictedStep: true,
+      }),
+      "notifications_blocked"
+    );
+  });
+
+  it("detects fast OS denial under Restricted Settings without looping prompts", () => {
+    assert.equal(
+      detectAutoBlock(
+        { isSideloaded: true, androidApiLevel: 35, sendSmsGranted: false },
+        { sendSmsGranted: false, callPhoneGranted: false },
+        80
+      ),
+      true
+    );
+    assert.equal(
+      detectAutoBlock(
+        { isSideloaded: false, androidApiLevel: 35, sendSmsGranted: false },
+        { sendSmsGranted: false, callPhoneGranted: false },
+        80
+      ),
+      false
+    );
+  });
+});
+
 
 
 
