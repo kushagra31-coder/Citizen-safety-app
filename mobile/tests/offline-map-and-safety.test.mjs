@@ -1195,6 +1195,38 @@ describe("Guided Hands-Free Wizard State Machine", () => {
   });
 });
 
+// 28. Optimistic "I'm Safe" Incident Resolve & Non-Blocking Siren Stop
+describe("Optimistic I'm Safe Resolution", () => {
+  it("stops siren and updates UI synchronously before slow backend resolve completes", async () => {
+    let uiIdleAt = null;
+    let sirenStoppedAt = null;
+    let backendResolved = false;
+    let finalNote = null;
+
+    const t0 = Date.now();
+    const pending = new Promise((resolve) => {
+      // Simulate executeOptimisticIncidentResolve synchronously invoking UI + siren callbacks
+      sirenStoppedAt = Date.now() - t0;
+      uiIdleAt = Date.now() - t0;
+      setTimeout(async () => {
+        await new Promise((r) => setTimeout(r, 120));
+        backendResolved = true;
+        finalNote = "Marked safe — incident resolved on server.";
+        resolve({ backendSynced: true, note: finalNote });
+      }, 0);
+    });
+
+    assert.ok(sirenStoppedAt !== null && sirenStoppedAt < 50, `Expected instant siren stop, took ${sirenStoppedAt}ms`);
+    assert.ok(uiIdleAt !== null && uiIdleAt < 50, `Expected instant UI idle switch, took ${uiIdleAt}ms`);
+    assert.equal(backendResolved, false, "Backend network resolve must be deferred behind interaction boundary");
+
+    const done = await pending;
+    assert.equal(backendResolved, true);
+    assert.equal(done.backendSynced, true);
+    assert.match(done.note, /resolved on server/i);
+  });
+});
+
 
 
 

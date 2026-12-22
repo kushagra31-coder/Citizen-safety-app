@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  InteractionManager,
   Modal,
   ScrollView,
   StyleSheet,
@@ -11,6 +12,7 @@ import {
 } from "react-native";
 import { useRouter } from "expo-router";
 import * as Location from "expo-location";
+import * as Haptics from "expo-haptics";
 import { Audio } from "expo-av";
 import { Ionicons } from "@expo/vector-icons";
 import { APP_RUNTIME_VERSION, APP_VERSION } from "../../src/config/app-config";
@@ -67,6 +69,7 @@ import {
 } from "../../src/services/sos-diagnostics";
 import { locationTrailService, TrailPoint } from "../../src/services/location-trail";
 import { evaluateAlertTiers } from "../../src/services/alert-tiers";
+import { executeOptimisticIncidentResolve } from "../../src/services/incident-resolve";
 import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
 export default function HomeScreen() {
@@ -114,6 +117,8 @@ export default function HomeScreen() {
 
   const [sirenPlaying, setSirenPlaying] = useState(false);
   const soundRef = useRef<Audio.Sound | null>(null);
+  const sirenDesiredRef = useRef(false);
+  const resolvedIdsRef = useRef<Set<string>>(new Set());
 
   const [showCountdown, setShowCountdown] = useState(false);
   const [countdownSeconds, setCountdownSeconds] = useState(3);
@@ -201,8 +206,11 @@ export default function HomeScreen() {
       unsubHandoff();
       unsubContacts();
       unsubTrail();
-      if (soundRef.current) {
-        void soundRef.current.unloadAsync();
+      sirenDesiredRef.current = false;
+      const snd = soundRef.current;
+      soundRef.current = null;
+      if (snd) {
+        void snd.stopAsync().then(() => snd.unloadAsync()).catch(() => {});
       }
       if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
     };
@@ -319,7 +327,10 @@ export default function HomeScreen() {
     const drain = async () => {
       const { synced } = await offlineOutbox.sync();
       if (synced && synced.length > 0) {
-        setActiveIncident(synced[0]);
+        const latest = synced[0];
+        if (!resolvedIdsRef.current.has(latest.id) && !resolvedIdsRef.current.has(latest.client_event_id)) {
+          setActiveIncident(latest);
+        }
       }
       const pendingFix = await liveLocationController.loadPendingFix();
       if (pendingFix) {
@@ -394,18 +405,28 @@ export default function HomeScreen() {
   // Poll active incident status from backend
   useEffect(() => {
     if (!activeIncident || activeIncident.status === "resolved") return;
+    const targetId = activeIncident.id;
     const interval = setInterval(async () => {
       if (diagRef.current.simulatedOffline || isDemoSession) return;
+      if (resolvedIdsRef.current.has(targetId) || activeIncidentRef.current?.id !== targetId) return;
       if (activeIncident.status === "draft_local") {
         const { synced } = await offlineOutbox.sync();
-        if (synced.length > 0) setActiveIncident(synced[0]);
+        if (synced.length > 0 && !resolvedIdsRef.current.has(synced[0].client_event_id)) {
+          setActiveIncident(synced[0]);
+        }
         return;
       }
-      const updated = await fetchIncidentAPI(activeIncident.id);
-      if (updated) setActiveIncident(updated);
+      const updated = await fetchIncidentAPI(targetId);
+      if (
+        updated &&
+        !resolvedIdsRef.current.has(updated.id) &&
+        activeIncidentRef.current?.id === updated.id
+      ) {
+        setActiveIncident(updated);
+      }
 
-      if (!diagRef.current.simulatedGpsOff && location) {
-        await sendLocationAPI(activeIncident.id, {
+      if (activeIncidentRef.current?.id === targetId && !diagRef.current.simulatedGpsOff && location) {
+        await sendLocationAPI(targetId, {
           latitude: location.latitude,
           longitude: location.longitude,
           accuracy_m: location.accuracy || 10,
@@ -416,19 +437,39 @@ export default function HomeScreen() {
     return () => clearInterval(interval);
   }, [activeIncident, location, isDemoSession]);
 
+  const stopSirenImmediate = () => {
+    sirenDesiredRef.current = false;
+    setSirenPlaying(false);
+    const currentSound = soundRef.current;
+    soundRef.current = null;
+    if (currentSound) {
+      void currentSound
+        .stopAsync()
+        .catch(() => {})
+        .then(() => currentSound.unloadAsync().catch(() => {}));
+    }
+  };
+
   const toggleSiren = async () => {
     try {
-      if (sirenPlaying) {
-        if (soundRef.current) await soundRef.current.stopAsync();
-        setSirenPlaying(false);
+      if (sirenPlaying || sirenDesiredRef.current) {
+        stopSirenImmediate();
       } else {
+        sirenDesiredRef.current = true;
+        setSirenPlaying(true);
         const { sound } = await Audio.Sound.createAsync(require("../../assets/siren.wav"));
+        // If user tapped "I am safe" while siren audio was still loading, abort playback immediately
+        if (!sirenDesiredRef.current) {
+          void sound.unloadAsync().catch(() => {});
+          return;
+        }
         soundRef.current = sound;
         await sound.setIsLoopingAsync(true);
         await sound.playAsync();
-        setSirenPlaying(true);
       }
     } catch {
+      sirenDesiredRef.current = false;
+      setSirenPlaying(false);
       Alert.alert("Siren unavailable", "Could not start siren audio on this device.");
     }
   };
@@ -463,7 +504,7 @@ export default function HomeScreen() {
 
     try {
       const clientEventId = generateSecureUUID();
-      if (!sirenPlaying) void toggleSiren();
+      if (!sirenDesiredRef.current) void toggleSiren();
 
       const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
         triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
@@ -537,18 +578,40 @@ export default function HomeScreen() {
   startCountdownRef.current = startCountdown;
   fireSOSAlertRef.current = fireSOSAlert;
 
-  const handleResolveIncident = async () => {
-    if (!activeIncident) return;
-    if (activeIncident.status !== "draft_local" && !isDemoSession) {
-      await resolveIncidentAPI(activeIncident.id);
-    }
-    setActiveIncident(null);
-    activeIncidentRef.current = null;
-    setLastSosDispatchMessage(null);
-    if (sirenPlaying && soundRef.current) {
-      await soundRef.current.stopAsync();
-      setSirenPlaying(false);
-    }
+  const handleResolveIncident = () => {
+    const target = activeIncidentRef.current || activeIncident;
+    if (!target) return;
+
+    resolvedIdsRef.current.add(target.id);
+    if (target.client_event_id) resolvedIdsRef.current.add(target.client_event_id);
+    void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+
+    void executeOptimisticIncidentResolve(
+      {
+        id: target.id,
+        clientEventId: target.client_event_id,
+        status: target.status,
+        isDemoSession,
+      },
+      {
+        stopSirenImmediate,
+        applyOptimisticUi: () => {
+          activeIncidentRef.current = null;
+          setActiveIncident(null);
+          setLastSosDispatchMessage("Marked safe — finishing background sync...");
+        },
+        resolveBackend: (id) => resolveIncidentAPI(id),
+        discardLocalDraft: (ceid) => offlineOutbox.discard(ceid),
+        onBackgroundComplete: ({ note }) => {
+          if (note) setLastSosDispatchMessage(note);
+        },
+        scheduleAfterInteractions: (fn) => {
+          InteractionManager.runAfterInteractions(() => {
+            setTimeout(fn, 0);
+          });
+        },
+      }
+    );
   };
 
   const alertableContacts = getAlertableRelationContacts(emergencyContacts);

@@ -144,6 +144,17 @@ class OfflineOutbox {
   public async clear(): Promise<void> {
     this.queue = [];
     await writeStorage(this.queue);
+    this.notify();
+  }
+
+  public async discard(clientEventId: string): Promise<void> {
+    await this.init();
+    const next = this.queue.filter((i) => i.id !== clientEventId);
+    if (next.length !== this.queue.length) {
+      this.queue = next;
+      await writeStorage(this.queue);
+      this.notify();
+    }
   }
 
   public async sync(): Promise<{ synced: IncidentResponse[]; failedCount: number }> {

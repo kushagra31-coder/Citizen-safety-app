@@ -64,6 +64,7 @@ export default function TriggersScreen() {
 
   const [sirenPlaying, setSirenPlaying] = useState(false);
   const soundRef = useRef<Audio.Sound | null>(null);
+  const sirenDesiredRef = useRef(false);
   const isFiringRef = useRef(false);
 
   useEffect(() => {
@@ -191,17 +192,32 @@ export default function TriggersScreen() {
 
   const toggleSiren = async () => {
     try {
-      if (sirenPlaying) {
-        if (soundRef.current) await soundRef.current.stopAsync();
+      if (sirenPlaying || sirenDesiredRef.current) {
+        sirenDesiredRef.current = false;
         setSirenPlaying(false);
+        const snd = soundRef.current;
+        soundRef.current = null;
+        if (snd) {
+          void snd
+            .stopAsync()
+            .catch(() => {})
+            .then(() => snd.unloadAsync().catch(() => {}));
+        }
       } else {
+        sirenDesiredRef.current = true;
+        setSirenPlaying(true);
         const { sound } = await Audio.Sound.createAsync(require("../../assets/siren.wav"));
+        if (!sirenDesiredRef.current) {
+          void sound.unloadAsync().catch(() => {});
+          return;
+        }
         soundRef.current = sound;
         await sound.setIsLoopingAsync(true);
         await sound.playAsync();
-        setSirenPlaying(true);
       }
     } catch {
+      sirenDesiredRef.current = false;
+      setSirenPlaying(false);
       Alert.alert("Siren unavailable", "Could not play siren audio.");
     }
   };
