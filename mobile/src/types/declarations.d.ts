@@ -36,6 +36,18 @@ declare module 'expo-location' {
     options: { accuracy?: Accuracy; timeInterval?: number; distanceInterval?: number },
     callback: (location: LocationObject) => void
   ): Promise<LocationSubscription>;
+  export interface LocationGeocodedAddress {
+    city?: string | null;
+    district?: string | null;
+    subregion?: string | null;
+    street?: string | null;
+    region?: string | null;
+    country?: string | null;
+  }
+  export function reverseGeocodeAsync(location: {
+    latitude: number;
+    longitude: number;
+  }): Promise<LocationGeocodedAddress[]>;
 }
 
 declare module 'expo-av' {
