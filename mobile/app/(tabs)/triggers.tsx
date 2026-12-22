@@ -13,13 +13,25 @@ import { Audio } from "expo-av";
 import * as Location from "expo-location";
 import { generateSecureUUID } from "../../src/utils/uuid";
 import { voiceTriggerEngine, VoiceSensitivity, VoiceState } from "../../src/services/voice-trigger";
-import { shakeDetector } from "../../src/services/shake-detector";
+import {
+  shakeDetector,
+  AccelerometerSample,
+  ShakeSensitivity,
+} from "../../src/services/shake-detector";
 import { createIncidentAPI } from "../../src/services/api";
 import { offlineOutbox } from "../../src/services/offline-outbox";
-import { triggerAutomaticRelationAlerts } from "../../src/services/emergency-contacts";
+import {
+  getSosHandoffMode,
+  triggerAutomaticRelationAlerts,
+} from "../../src/services/emergency-contacts";
 
 export default function TriggersScreen() {
-  const [shakeEnabled, setShakeEnabled] = useState(true);
+  const [shakeEnabled, setShakeEnabled] = useState(() => shakeDetector.isEnabled());
+  const [shakeSensitivity, setShakeSensitivity] = useState<ShakeSensitivity>(() =>
+    shakeDetector.getSensitivity()
+  );
+  const [accelSample, setAccelSample] = useState<AccelerometerSample | null>(null);
+  const [sensorSosBanner, setSensorSosBanner] = useState<string | null>(null);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [sensitivity, setSensitivity] = useState<VoiceSensitivity>("normal");
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
@@ -30,20 +42,21 @@ export default function TriggersScreen() {
   const isVoiceFiringRef = useRef(false);
 
   useEffect(() => {
-    if (shakeEnabled) {
-      void shakeDetector.start({
-        threshold: 3.0,
-        requiredPeaks: 2,
-        windowMs: 1500,
-        cooldownMs: 5000,
-        onShakeDetected: () => {
-          void handleTriggerSensorSOS("shake", "shake");
-        },
-      });
-    } else {
-      shakeDetector.stop();
-    }
+    void shakeDetector.setEnabled(shakeEnabled);
   }, [shakeEnabled]);
+
+  useEffect(() => {
+    shakeDetector.setSensitivity(shakeSensitivity);
+  }, [shakeSensitivity]);
+
+  useEffect(() => {
+    const unsubSamples = shakeDetector.subscribeSamples((sample) => {
+      setAccelSample(sample);
+    });
+    return () => {
+      unsubSamples();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -122,15 +135,18 @@ export default function TriggersScreen() {
         await offlineOutbox.enqueue(payload);
       }
 
-      Alert.alert(
-        trigger === "shake" ? "🚨 Shake Trigger Activated!" : "🚨 Voice Trigger Detected!",
-        `Detected "${keyword.toUpperCase()}". Broadcasting SOS & alerting your relations.`
+      setSensorSosBanner(
+        `🚨 ${trigger === "shake" ? "Shake" : `Voice "${keyword.toUpperCase()}"`} SOS sent to guardians`
       );
-      void triggerAutomaticRelationAlerts({
-        latitude: coords?.latitude,
-        longitude: coords?.longitude,
-        incidentId: res?.id || clientEventId,
-      });
+      const handoffMode = await getSosHandoffMode();
+      if (handoffMode !== "none") {
+        void triggerAutomaticRelationAlerts({
+          latitude: coords?.latitude,
+          longitude: coords?.longitude,
+          incidentId: res?.id || clientEventId,
+          handoffMode,
+        });
+      }
     } catch (err) {
       console.error("[VoiceSOS] Error dispatching voice SOS:", err);
     } finally {
@@ -173,9 +189,9 @@ export default function TriggersScreen() {
         <View style={styles.cardHeaderRow}>
           <View style={styles.titleGroup}>
             <Text style={styles.cardIcon}>📱</Text>
-            <View>
-              <Text style={styles.cardTitle}>Shake Alert (Gesture)</Text>
-              <Text style={styles.cardSub}>Rapid 3-axis phone shake triggers SOS</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cardTitle}>Shake Alert (3-Axis X/Y/Z)</Text>
+              <Text style={styles.cardSub}>Rapid shake in X, Y, or Z triggers SOS countdown</Text>
             </View>
           </View>
           <Switch
@@ -185,6 +201,36 @@ export default function TriggersScreen() {
             thumbColor={shakeEnabled ? "#fef2f2" : "#9ca3af"}
           />
         </View>
+
+        <View style={styles.sensitivityRow}>
+          <Text style={styles.sensitivityLabel}>Shake Sensitivity:</Text>
+          <TouchableOpacity
+            onPress={() => setShakeSensitivity("normal")}
+            style={[styles.sensBtn, shakeSensitivity === "normal" && styles.sensBtnActive]}
+          >
+            <Text style={styles.sensBtnText}>Normal</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setShakeSensitivity("high")}
+            style={[styles.sensBtn, shakeSensitivity === "high" && styles.sensBtnActive]}
+          >
+            <Text style={styles.sensBtnText}>High (Easy)</Text>
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.accelTelemetryBox}>
+          <Text style={styles.accelTelemetryText}>
+            {accelSample
+              ? `X: ${accelSample.x.toFixed(2)}g  Y: ${accelSample.y.toFixed(2)}g  Z: ${accelSample.z.toFixed(2)}g  |  Net: ${accelSample.linearG.toFixed(2)}g`
+              : "Sensor initializing — move phone in X, Y, or Z..."}
+          </Text>
+        </View>
+
+        {sensorSosBanner && (
+          <View style={styles.stateBannerDetected}>
+            <Text style={styles.stateTitleDetected}>{sensorSosBanner}</Text>
+          </View>
+        )}
       </View>
 
       {/* Voice Trigger Card */}
@@ -343,6 +389,8 @@ const styles = StyleSheet.create({
   stateSubDenied: { color: "#fde68a", fontSize: 12, marginTop: 2 },
   stateBannerUnavailable: { marginTop: 14, backgroundColor: "#1e293b", borderWidth: 1, borderColor: "#334155", padding: 12, borderRadius: 12 },
   stateTitleUnavailable: { color: "#cbd5e1", fontWeight: "700", fontSize: 12, marginBottom: 8 },
+  accelTelemetryBox: { marginTop: 12, backgroundColor: "#090e1d", borderWidth: 1, borderColor: "#1e293b", borderRadius: 10, paddingVertical: 8, paddingHorizontal: 10 },
+  accelTelemetryText: { color: "#38bdf8", fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
   manualVoiceRow: { flexDirection: "row", gap: 10 },
   manualVoiceSimBtn: { backgroundColor: "#be185d", paddingVertical: 10, borderRadius: 10, alignItems: "center" },
   manualVoiceSimText: { color: "#FFFFFF", fontWeight: "800", fontSize: 13 },

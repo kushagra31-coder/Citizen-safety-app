@@ -1,7 +1,12 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { AppState, AppStateStatus, Linking, Platform, Share } from "react-native";
+import { Linking, Platform, Share } from "react-native";
 import { TrailPoint, calculateTrailDistanceKm } from "./location-trail";
 import { validatePhoneInput, validateSafeText } from "../utils/validation";
+import {
+  isDirectSosNativeAvailable,
+  placeDirectCallNative,
+  sendSilentSmsNative,
+} from "./direct-sos";
 
 export interface EmergencyContact {
   id: string;
@@ -141,8 +146,23 @@ export async function sendWhatsAppToPhone(phone: string, message: string): Promi
 /**
  * Opens the native SMS composer pre-addressed to one or more contact numbers with message body.
  */
-export async function sendSMSToPhones(phones: string[], message: string): Promise<"sms" | "sms_single" | "share"> {
+export async function sendSMSToPhones(
+  phones: string[],
+  message: string
+): Promise<"silent_sms" | "sms" | "sms_single" | "share"> {
   const cleaned = phones.map(normalizePhoneNumber).filter((p) => p.length >= 8);
+
+  if (cleaned.length > 0 && isDirectSosNativeAvailable()) {
+    try {
+      const nativeRes = await sendSilentSmsNative(cleaned, message);
+      if (!nativeRes.permissionDenied && nativeRes.sentCount > 0) {
+        return "silent_sms";
+      }
+    } catch {
+      // Fall back to SMS intent if native call fails
+    }
+  }
+
   const encodedBody = encodeURIComponent(message);
 
   if (cleaned.length === 0) {
@@ -182,6 +202,16 @@ export async function sendSMSToPhones(phones: string[], message: string): Promis
 export async function callPhoneNumber(phone: string): Promise<boolean> {
   const normalized = normalizePhoneNumber(phone);
   if (normalized.replace(/\D/g, "").length < 8) return false;
+  if (isDirectSosNativeAvailable()) {
+    try {
+      const nativeRes = await placeDirectCallNative(normalized);
+      if (nativeRes.started) {
+        return true;
+      }
+    } catch {
+      // Fall back to tel: dialer URI
+    }
+  }
   try {
     await Linking.openURL(`tel:${normalized}`);
     return true;
@@ -198,51 +228,63 @@ export function getAlertableRelationContacts(contacts: EmergencyContact[]): Emer
   return contacts.filter((c) => normalizePhoneNumber(c.phone).replace(/\D/g, "").length >= 8);
 }
 
-let pendingResumeCallTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingResumeSub: { remove: () => void } | null = null;
+export type SosHandoffMode = "auto_silent" | "silent_sms" | "none" | "call" | "sms";
+type HandoffModeListener = (mode: SosHandoffMode) => void;
 
-function scheduleAutoCallOnReturn(phone: string) {
-  if (pendingResumeSub) {
-    pendingResumeSub.remove();
-    pendingResumeSub = null;
+const SOS_HANDOFF_MODE_KEY = "SHEILD_SOS_HANDOFF_MODE_V2";
+const getDefaultHandoffMode = (): SosHandoffMode =>
+  isDirectSosNativeAvailable() ? "auto_silent" : "none";
+
+let cachedHandoffMode: SosHandoffMode = getDefaultHandoffMode();
+const handoffModeListeners = new Set<HandoffModeListener>();
+
+export async function getSosHandoffMode(): Promise<SosHandoffMode> {
+  try {
+    const raw = await AsyncStorage.getItem(SOS_HANDOFF_MODE_KEY);
+    if (
+      raw === "auto_silent" ||
+      raw === "silent_sms" ||
+      raw === "call" ||
+      raw === "sms" ||
+      raw === "none"
+    ) {
+      cachedHandoffMode = raw;
+      return raw;
+    }
+  } catch {
+    // Ignore storage read errors and fall back to safe default
   }
-  if (pendingResumeCallTimer) {
-    clearTimeout(pendingResumeCallTimer);
-    pendingResumeCallTimer = null;
+  const fallback = getDefaultHandoffMode();
+  cachedHandoffMode = fallback;
+  return fallback;
+}
+
+export async function setSosHandoffMode(mode: SosHandoffMode): Promise<SosHandoffMode> {
+  cachedHandoffMode = mode;
+  try {
+    await AsyncStorage.setItem(SOS_HANDOFF_MODE_KEY, mode);
+  } catch {
+    // Ignore storage write errors
   }
+  handoffModeListeners.forEach((cb) => cb(mode));
+  return mode;
+}
 
-  const startedAt = Date.now();
-  let sawBackground = false;
-  const sub = AppState.addEventListener("change", (nextState: AppStateStatus) => {
-    if (nextState === "background" || nextState === "inactive") {
-      sawBackground = true;
-      return;
-    }
-    if (nextState === "active" && sawBackground && Date.now() - startedAt <= 90_000) {
-      sub.remove();
-      pendingResumeSub = null;
-      if (pendingResumeCallTimer) {
-        clearTimeout(pendingResumeCallTimer);
-        pendingResumeCallTimer = null;
-      }
-      setTimeout(() => {
-        void callPhoneNumber(phone);
-      }, 350);
-    }
-  });
-  pendingResumeSub = sub;
-
-  pendingResumeCallTimer = setTimeout(() => {
-    if (pendingResumeSub) {
-      pendingResumeSub.remove();
-      pendingResumeSub = null;
-    }
-  }, 95_000);
+export function subscribeSosHandoffMode(listener: HandoffModeListener): () => void {
+  handoffModeListeners.add(listener);
+  listener(cachedHandoffMode);
+  void getSosHandoffMode().then((mode) => listener(mode));
+  return () => {
+    handoffModeListeners.delete(listener);
+  };
 }
 
 /**
- * Automatically sends an SOS SMS/message with live coordinates to linked relations and initiates
- * an emergency phone call to the primary relation as soon as SOS starts.
+ * Dispatches automatic relation alerts on SOS start:
+ * - "auto_silent": sends background cellular SMS via Android SmsManager + places direct ACTION_CALL (zero extra taps)
+ * - "silent_sms": sends background cellular SMS only (stays inside Citizen Safety)
+ * - "none": stays inside Citizen Safety using backend Guardian FCM push only
+ * - "call" / "sms": optional single-app fallback handoff
  */
 export async function triggerAutomaticRelationAlerts(params: {
   latitude?: number | null;
@@ -250,7 +292,7 @@ export async function triggerAutomaticRelationAlerts(params: {
   incidentId?: string;
   senderName?: string;
   locationTrail?: TrailPoint[];
-  preferCallFirst?: boolean;
+  handoffMode?: SosHandoffMode;
 }): Promise<{
   smsTriggered: boolean;
   callTriggered: boolean;
@@ -266,6 +308,16 @@ export async function triggerAutomaticRelationAlerts(params: {
     return { smsTriggered: false, callTriggered: false, targetPhones: [] };
   }
 
+  const mode = params.handoffMode ?? (await getSosHandoffMode());
+  if (mode === "none") {
+    return {
+      smsTriggered: false,
+      callTriggered: false,
+      targetPhones,
+      primaryContact,
+    };
+  }
+
   const msg = buildSOSBroadcastMessage({
     latitude: params.latitude ?? NaN,
     longitude: params.longitude ?? NaN,
@@ -275,7 +327,37 @@ export async function triggerAutomaticRelationAlerts(params: {
     locationTrail: params.locationTrail,
   });
 
-  if (params.preferCallFirst && primaryContact) {
+  if (mode === "auto_silent" || mode === "silent_sms") {
+    let smsSent = false;
+    let callStarted = false;
+
+    if (isDirectSosNativeAvailable()) {
+      try {
+        const smsRes = await sendSilentSmsNative(targetPhones, msg);
+        smsSent = !smsRes.permissionDenied && smsRes.sentCount > 0;
+      } catch {
+        smsSent = false;
+      }
+
+      if (mode === "auto_silent" && primaryContact) {
+        try {
+          const callRes = await placeDirectCallNative(primaryContact.phone);
+          callStarted = callRes.started;
+        } catch {
+          callStarted = false;
+        }
+      }
+    }
+
+    return {
+      smsTriggered: smsSent,
+      callTriggered: callStarted,
+      targetPhones,
+      primaryContact,
+    };
+  }
+
+  if (mode === "call" && primaryContact) {
     const callOk = await callPhoneNumber(primaryContact.phone);
     return {
       smsTriggered: false,
@@ -286,12 +368,9 @@ export async function triggerAutomaticRelationAlerts(params: {
   }
 
   const smsMode = await sendSMSToPhones(targetPhones, msg);
-  if (primaryContact) {
-    scheduleAutoCallOnReturn(primaryContact.phone);
-  }
   return {
-    smsTriggered: smsMode === "sms" || smsMode === "sms_single",
-    callTriggered: Boolean(primaryContact),
+    smsTriggered: smsMode === "silent_sms" || smsMode === "sms" || smsMode === "sms_single",
+    callTriggered: false,
     targetPhones,
     primaryContact,
   };
