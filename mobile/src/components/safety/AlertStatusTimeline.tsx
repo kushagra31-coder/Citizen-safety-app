@@ -1,70 +1,159 @@
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import { Colors, FontFamily, Radii, Spacing } from "../../theme/tokens";
+
+export type TimelineStepState = "done" | "pending" | "failed" | "unknown";
+
+export interface TimelineStep {
+  key: string;
+  label: string;
+  state: TimelineStepState;
+  detail: string;
+  timestamp?: string;
+}
 
 interface AlertStatusTimelineProps {
   status: "draft_local" | "pending_upload" | "active" | "acknowledged" | "resolved" | "expired";
   alertStatus?: "queued" | "provider_accepted" | "provider_failed" | "guardian_acknowledged";
-  isOffline?: boolean;
+  queuedAt?: string;
+  serverAcceptedAt?: string;
+  providerState?: "accepted" | "failed" | "queued" | "unknown";
   acknowledgedBy?: string;
   acknowledgedAt?: string;
+  retryCount?: number;
+  nextRetryAt?: string;
+  lastError?: string;
 }
 
-export const AlertStatusTimeline: React.FC<AlertStatusTimelineProps> = ({
-  status,
-  alertStatus,
-  isOffline = false,
-  acknowledgedBy,
-  acknowledgedAt
-}) => {
-  if (isOffline) {
-    return (
-      <View style={[styles.container, styles.offlineContainer]}>
-        <Text style={styles.offlineTitle}>⚠️ NOT SENT — Waiting for Network</Text>
-        <Text style={styles.offlineSub}>
-          Your SOS alert is queued in local encrypted outbox. Will retry automatically when internet returns.
-        </Text>
-      </View>
-    );
-  }
+export function buildRealIncidentTimeline(input: AlertStatusTimelineProps): TimelineStep[] {
+  const isLocalOnly = input.status === "draft_local" || input.status === "pending_upload";
+  const serverAccepted = !isLocalOnly;
 
-  if (status === "acknowledged" || alertStatus === "guardian_acknowledged") {
-    return (
-      <View style={[styles.container, styles.acknowledgedContainer]}>
-        <Text style={styles.acknowledgedTitle}>🟢 Guardian Acknowledged Alert</Text>
-        <Text style={styles.acknowledgedSub}>
-          {acknowledgedBy ? `${acknowledgedBy} has seen and responded to your alert.` : "A trusted guardian has seen your SOS request."}
-          {acknowledgedAt ? ` (${new Date(acknowledgedAt).toLocaleTimeString()})` : ""}
-        </Text>
-      </View>
-    );
-  }
+  const step1: TimelineStep = {
+    key: "queued_local",
+    label: "Queued on device",
+    state: "done",
+    detail: isLocalOnly
+      ? `Waiting for network${input.retryCount ? ` (attempt ${input.retryCount})` : ""}`
+      : "Recorded locally before upload",
+    timestamp: input.queuedAt,
+  };
 
-  if (status === "active") {
-    return (
-      <View style={[styles.container, styles.activeContainer]}>
-        <Text style={styles.activeTitle}>🚨 SOS Alert Broadcasted</Text>
-        <Text style={styles.activeSub}>
-          {alertStatus === "provider_accepted"
-            ? "Server accepted incident. Escalating push alerts to your trusted guardians..."
-            : "Incident active. Waiting for guardian acknowledgement."}
-        </Text>
-      </View>
-    );
-  }
+  const step2: TimelineStep = {
+    key: "server_accepted",
+    label: "Received by server",
+    state: serverAccepted ? "done" : input.lastError ? "failed" : "pending",
+    detail: serverAccepted
+      ? "Backend persisted incident"
+      : input.nextRetryAt
+      ? `Next retry: ${new Date(input.nextRetryAt).toLocaleTimeString()}`
+      : input.lastError || "Pending upload",
+    timestamp: serverAccepted ? input.serverAcceptedAt : undefined,
+  };
 
-  if (status === "resolved") {
-    return (
-      <View style={[styles.container, styles.resolvedContainer]}>
-        <Text style={styles.resolvedTitle}>✅ Incident Resolved</Text>
-        <Text style={styles.resolvedSub}>You have marked yourself safe.</Text>
-      </View>
-    );
-  }
+  const resolvedProvider: TimelineStepState = !serverAccepted
+    ? "pending"
+    : input.alertStatus === "guardian_acknowledged" || input.alertStatus === "provider_accepted"
+    ? "done"
+    : input.alertStatus === "provider_failed"
+    ? "failed"
+    : input.alertStatus === "queued"
+    ? "unknown"
+    : "unknown";
+
+  const step3: TimelineStep = {
+    key: "push_provider",
+    label: "Push provider accepted",
+    state: resolvedProvider,
+    detail:
+      resolvedProvider === "done"
+        ? "FCM accepted alert dispatch"
+        : resolvedProvider === "failed"
+        ? "Provider rejected or unconfigured"
+        : !serverAccepted
+        ? "Waiting for server receipt"
+        : "Provider status unknown (still queued or mock)",
+  };
+
+  const ackDone = input.status === "acknowledged" || input.alertStatus === "guardian_acknowledged";
+  const step4: TimelineStep = {
+    key: "guardian_ack",
+    label: "Guardian acknowledged",
+    state: ackDone ? "done" : serverAccepted ? "pending" : "unknown",
+    detail: ackDone
+      ? `${input.acknowledgedBy || "A linked guardian"} confirmed receipt`
+      : serverAccepted
+      ? "Waiting for human acknowledgement"
+      : "Unknown until alert reaches server",
+    timestamp: ackDone ? input.acknowledgedAt : undefined,
+  };
+
+  return [step1, step2, step3, step4];
+}
+
+export const AlertStatusTimeline: React.FC<AlertStatusTimelineProps> = (props) => {
+  const steps = buildRealIncidentTimeline(props);
 
   return (
-    <View style={[styles.container, styles.safeContainer]}>
-      <Text style={styles.safeTitle}>🟢 Status: Protected & Safe</Text>
-      <Text style={styles.safeSub}>Citizen Safety monitoring active</Text>
+    <View style={styles.container} accessibilityLabel="Alert delivery timeline">
+      {steps.map((step, index) => {
+        const iconName: keyof typeof Ionicons.glyphMap =
+          step.state === "done"
+            ? "checkmark-circle"
+            : step.state === "failed"
+            ? "alert-circle"
+            : step.state === "unknown"
+            ? "help-circle-outline"
+            : "time-outline";
+        const iconColor =
+          step.state === "done"
+            ? Colors.primary
+            : step.state === "failed"
+            ? Colors.emergency
+            : Colors.warning;
+
+        return (
+          <View key={step.key} style={styles.stepRow}>
+            <View style={styles.railCol}>
+              <Ionicons name={iconName} size={22} color={iconColor} />
+              {index < steps.length - 1 ? (
+                <View
+                  style={[
+                    styles.connector,
+                    step.state === "done" && styles.connectorDone,
+                  ]}
+                />
+              ) : null}
+            </View>
+            <View style={styles.stepBody}>
+              <View style={styles.stepHeader}>
+                <Text style={styles.stepLabel}>{step.label}</Text>
+                <Text
+                  style={[
+                    styles.statePill,
+                    step.state === "done" && styles.stateDone,
+                    step.state === "failed" && styles.stateFailed,
+                    (step.state === "pending" || step.state === "unknown") && styles.statePending,
+                  ]}
+                >
+                  {step.state === "done"
+                    ? "Done"
+                    : step.state === "failed"
+                    ? "Failed"
+                    : step.state === "unknown"
+                    ? "Unknown"
+                    : "Pending"}
+                </Text>
+              </View>
+              <Text style={styles.stepDetail}>
+                {step.detail}
+                {step.timestamp ? ` • ${new Date(step.timestamp).toLocaleTimeString()}` : ""}
+              </Text>
+            </View>
+          </View>
+        );
+      })}
     </View>
   );
 };
@@ -72,83 +161,72 @@ export const AlertStatusTimeline: React.FC<AlertStatusTimelineProps> = ({
 const styles = StyleSheet.create({
   container: {
     width: "100%",
-    padding: 16,
-    borderRadius: 16,
-    marginVertical: 12
-  },
-  offlineContainer: {
-    backgroundColor: "#78350F",
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: Radii.card,
     borderWidth: 1,
-    borderColor: "#F59E0B"
+    borderColor: Colors.border,
+    padding: Spacing.lg,
   },
-  offlineTitle: {
-    color: "#FEF3C7",
-    fontWeight: "800",
-    fontSize: 15
+  stepRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: Spacing.md,
   },
-  offlineSub: {
-    color: "#FDE68A",
-    fontSize: 12,
-    marginTop: 4
+  railCol: {
+    alignItems: "center",
+    width: 24,
   },
-  acknowledgedContainer: {
-    backgroundColor: "#064E3B",
-    borderWidth: 1,
-    borderColor: "#34D399"
+  connector: {
+    width: 2,
+    flex: 1,
+    minHeight: 16,
+    backgroundColor: Colors.border,
+    marginVertical: 2,
   },
-  acknowledgedTitle: {
-    color: "#D1FAE5",
-    fontWeight: "800",
-    fontSize: 15
+  connectorDone: {
+    backgroundColor: Colors.primary,
   },
-  acknowledgedSub: {
-    color: "#A7F3D0",
-    fontSize: 12,
-    marginTop: 4
+  stepBody: {
+    flex: 1,
+    paddingBottom: Spacing.md,
   },
-  activeContainer: {
-    backgroundColor: "#7F1D1D",
-    borderWidth: 1,
-    borderColor: "#EF4444"
+  stepHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: Spacing.sm,
   },
-  activeTitle: {
-    color: "#FEE2E2",
-    fontWeight: "800",
-    fontSize: 15
-  },
-  activeSub: {
-    color: "#FECACA",
-    fontSize: 12,
-    marginTop: 4
-  },
-  resolvedContainer: {
-    backgroundColor: "#111827",
-    borderWidth: 1,
-    borderColor: "#374151"
-  },
-  resolvedTitle: {
-    color: "#9CA3AF",
+  stepLabel: {
+    color: Colors.textPrimary,
+    fontSize: 14,
     fontWeight: "700",
-    fontSize: 14
+    fontFamily: FontFamily.heading,
+    flex: 1,
   },
-  resolvedSub: {
-    color: "#6B7280",
+  statePill: {
+    fontSize: 11,
+    fontWeight: "700",
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    overflow: "hidden",
+  },
+  stateDone: {
+    color: Colors.primary,
+    backgroundColor: Colors.primarySoft,
+  },
+  stateFailed: {
+    color: Colors.emergency,
+    backgroundColor: Colors.emergencySoft,
+  },
+  statePending: {
+    color: Colors.warning,
+    backgroundColor: Colors.warningSoft,
+  },
+  stepDetail: {
+    color: Colors.textSecondary,
     fontSize: 12,
-    marginTop: 2
+    marginTop: 2,
+    fontFamily: FontFamily.body,
   },
-  safeContainer: {
-    backgroundColor: "#052E16",
-    borderWidth: 1,
-    borderColor: "#166534"
-  },
-  safeTitle: {
-    color: "#4ADE80",
-    fontWeight: "800",
-    fontSize: 15
-  },
-  safeSub: {
-    color: "#86EFAC",
-    fontSize: 12,
-    marginTop: 2
-  }
 });

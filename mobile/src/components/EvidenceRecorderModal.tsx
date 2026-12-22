@@ -1,23 +1,26 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  Alert,
   Modal,
-  View,
+  Platform,
+  Share,
+  StyleSheet,
   Text,
   TouchableOpacity,
-  StyleSheet,
-  Alert,
-  Share,
-  Platform
+  View,
 } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import * as Sharing from "expo-sharing";
+import { Ionicons } from "@expo/vector-icons";
+import { buildGuardianTrackUrl } from "../config/app-config";
+import { isValidCoordinate } from "../services/location-trail";
+import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../theme/tokens";
 
 interface EvidenceRecorderModalProps {
   visible: boolean;
   onClose: () => void;
   incidentId?: string;
-  latitude: number;
-  longitude: number;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
@@ -25,22 +28,24 @@ export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
   onClose,
   incidentId,
   latitude,
-  longitude
+  longitude,
 }) => {
   const [permission, requestPermission] = useCameraPermissions();
   const [facing, setFacing] = useState<"front" | "back">("back");
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [torch, setTorch] = useState(false);
-  const timerRef = useRef<any>(null);
+  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const hasCoords = isValidCoordinate(latitude, longitude);
 
   useEffect(() => {
     if (visible && isRecording) {
       timerRef.current = setInterval(() => {
         setRecordSeconds((prev) => prev + 1);
       }, 1000);
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current);
+    } else if (timerRef.current) {
+      clearInterval(timerRef.current);
     }
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
@@ -54,29 +59,29 @@ export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
     } else {
       setIsRecording(false);
       Alert.alert(
-        "📁 Evidence Saved to Locker",
-        `Captured ${recordSeconds}s video/audio log with GPS watermark.\nCoordinates: ${latitude.toFixed(4)}, ${longitude.toFixed(4)}\nStatus: Encrypted in local evidence vault.`
+        "Session preview stopped",
+        `Preview timer ran ${recordSeconds}s. Note: persistent encrypted video file upload is not yet implemented in this build.`
       );
     }
   };
 
   const handleShareLiveEvidence = async () => {
-    const liveTrackingUrl = `https://citizensafety.app/track/${incidentId || "live-demo"}`;
-    const shareMessage = `🚨 Citizen Safety Emergency Evidence Broadcast!\n📍 Location: https://maps.google.com/?q=${latitude},${longitude}\n🔗 Live Guardian Stream: ${liveTrackingUrl}\n⏱️ Stamped: ${new Date().toLocaleTimeString()} - Video evidence recording active.`;
+    const trackUrl = buildGuardianTrackUrl(incidentId);
+    const locLine = hasCoords
+      ? `Location: https://maps.google.com/?q=${latitude},${longitude}`
+      : "Location: GPS unavailable";
+    const trackLine = trackUrl ? `\nTracking: ${trackUrl}` : "";
+    const shareMessage = `Citizen Safety Emergency Update\n${locLine}${trackLine}\nTime: ${new Date().toLocaleTimeString()}`;
 
     try {
-      if (Platform.OS === "web") {
+      if (Platform.OS === "web" && typeof navigator !== "undefined" && navigator.clipboard) {
         await navigator.clipboard.writeText(shareMessage);
-        Alert.alert("Link Copied", "Emergency evidence link copied to clipboard!");
+        Alert.alert("Copied", "Emergency location message copied to clipboard.");
       } else {
-        await Share.share({
-          title: "🚨 Emergency Evidence & Live Location",
-          message: shareMessage,
-          url: liveTrackingUrl
-        });
+        await Share.share({ title: "Emergency location update", message: shareMessage });
       }
-    } catch (err) {
-      console.warn("Share failed:", err);
+    } catch (err: any) {
+      Alert.alert("Share failed", err?.message || "Unable to open share sheet.");
     }
   };
 
@@ -87,23 +92,27 @@ export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" transparent={false}>
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <View style={styles.container}>
-        {/* Top Header Bar */}
         <View style={styles.headerBar}>
-          <View style={styles.headerLeft}>
-            <View style={[styles.recBadge, isRecording ? styles.recBadgeActive : styles.recBadgeIdle]}>
-              <View style={[styles.recDot, isRecording ? styles.recDotActive : styles.recDotIdle]} />
-              <Text style={styles.recText}>{isRecording ? `REC ${formatTimer(recordSeconds)}` : "STANDBY"}</Text>
-            </View>
+          <View style={[styles.recBadge, isRecording ? styles.recBadgeActive : styles.recBadgeIdle]}>
+            <View style={[styles.recDot, isRecording ? styles.recDotActive : styles.recDotIdle]} />
+            <Text style={styles.recText}>
+              {isRecording ? `REC ${formatTimer(recordSeconds)}` : "Standby"}
+            </Text>
           </View>
 
-          <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-            <Text style={styles.closeBtnText}>✕ Close</Text>
+          <TouchableOpacity
+            onPress={onClose}
+            style={styles.closeBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Close camera preview"
+          >
+            <Ionicons name="close" size={20} color={Colors.textPrimary} />
+            <Text style={styles.closeBtnText}>Close</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Viewfinder Area */}
         <View style={styles.viewfinderContainer}>
           {permission?.granted ? (
             <CameraView
@@ -113,66 +122,79 @@ export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
             />
           ) : (
             <View style={styles.permissionBox}>
-              <Text style={styles.permIcon}>📹</Text>
-              <Text style={styles.permTitle}>Camera Permission Required</Text>
+              <Ionicons name="videocam-outline" size={44} color={Colors.primary} />
+              <Text style={styles.permTitle}>Camera permission required</Text>
               <Text style={styles.permSub}>
-                To record video evidence for bSafe incident tracking, grant camera access.
+                Grant camera access to open the emergency viewfinder.
               </Text>
-              <TouchableOpacity onPress={requestPermission} style={styles.grantBtn}>
-                <Text style={styles.grantBtnText}>Grant Camera Access</Text>
+              <TouchableOpacity
+                onPress={requestPermission}
+                style={styles.grantBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Grant camera access"
+              >
+                <Text style={styles.grantBtnText}>Grant camera access</Text>
               </TouchableOpacity>
             </View>
           )}
 
-          {/* Watermark Overlay (bSafe Stamped GPS Evidence) */}
           <View style={styles.watermarkOverlay}>
-            <Text style={styles.watermarkTitle}>CITIZEN SAFETY • SECURE EVIDENCE LOCKER</Text>
+            <Text style={styles.watermarkTitle}>Citizen Safety viewfinder</Text>
             <Text style={styles.watermarkGPS}>
-              GPS: {latitude.toFixed(5)}°N, {longitude.toFixed(5)}°E
+              {hasCoords
+                ? `${(latitude as number).toFixed(5)}, ${(longitude as number).toFixed(5)}`
+                : "GPS acquiring..."}
             </Text>
             <Text style={styles.watermarkMeta}>
-              STAMP: {new Date().toISOString()} • ID: {incidentId ? incidentId.slice(0, 8) : "LIVE"}
+              {new Date().toLocaleTimeString()} • {incidentId ? incidentId.slice(0, 8) : "no active incident"}
             </Text>
           </View>
         </View>
 
-        {/* Controls Toolbar */}
         <View style={styles.controlsBar}>
           <TouchableOpacity
             onPress={() => setFacing((f) => (f === "back" ? "front" : "back"))}
             style={styles.iconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Flip camera"
           >
-            <Text style={styles.iconBtnText}>🔄</Text>
+            <Ionicons name="camera-reverse-outline" size={22} color={Colors.textPrimary} />
             <Text style={styles.iconBtnSub}>Flip</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             onPress={() => setTorch((t) => !t)}
             style={[styles.iconBtn, torch && styles.iconBtnActive]}
+            accessibilityRole="button"
+            accessibilityLabel="Toggle flashlight"
           >
-            <Text style={styles.iconBtnText}>🔦</Text>
+            <Ionicons name={torch ? "flashlight" : "flashlight-outline"} size={22} color={Colors.textPrimary} />
             <Text style={styles.iconBtnSub}>Torch</Text>
           </TouchableOpacity>
 
-          {/* Big Record Button */}
           <TouchableOpacity
             onPress={toggleRecording}
-            activeOpacity={0.8}
             style={[styles.recordBtn, isRecording ? styles.recordBtnActive : styles.recordBtnIdle]}
+            accessibilityRole="button"
+            accessibilityLabel={isRecording ? "Stop preview timer" : "Start preview timer"}
           >
             <View style={isRecording ? styles.recordSquare : styles.recordCircle} />
           </TouchableOpacity>
 
-          <TouchableOpacity onPress={handleShareLiveEvidence} style={styles.iconBtn}>
-            <Text style={styles.iconBtnText}>📡</Text>
-            <Text style={styles.iconBtnSub}>Share Link</Text>
+          <TouchableOpacity
+            onPress={handleShareLiveEvidence}
+            style={styles.iconBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Share live location"
+          >
+            <Ionicons name="share-outline" size={22} color={Colors.textPrimary} />
+            <Text style={styles.iconBtnSub}>Share</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Quick Guardian Action Note */}
         <View style={styles.footerNote}>
           <Text style={styles.footerNoteText}>
-            🛡️ Evidence is encrypted and stamped with your precise GPS coordinates for police / guardian verification.
+            Preview mode: local encrypted file recording/upload is not yet active in this build.
           </Text>
         </View>
       </View>
@@ -181,206 +203,130 @@ export const EvidenceRecorderModal: React.FC<EvidenceRecorderModalProps> = ({
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#080d1a"
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
   headerBar: {
     paddingTop: 50,
-    paddingHorizontal: 20,
-    paddingBottom: 16,
+    paddingHorizontal: Spacing.lg,
+    paddingBottom: Spacing.md,
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    backgroundColor: "#0d1527",
+    backgroundColor: Colors.surfaceMuted,
     borderBottomWidth: 1,
-    borderBottomColor: "#1e293b"
-  },
-  headerLeft: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12
+    borderBottomColor: Colors.border,
   },
   recBadge: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    gap: 6
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.xs,
+    borderRadius: Radii.pill,
+    gap: Spacing.xs,
   },
   recBadgeActive: {
-    backgroundColor: "#7f1d1d",
+    backgroundColor: Colors.emergencySoft,
     borderWidth: 1,
-    borderColor: "#ef4444"
+    borderColor: Colors.emergencyBorder,
   },
-  recBadgeIdle: {
-    backgroundColor: "#1e293b"
-  },
-  recDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5
-  },
-  recDotActive: {
-    backgroundColor: "#ef4444"
-  },
-  recDotIdle: {
-    backgroundColor: "#94a3b8"
-  },
-  recText: {
-    color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "900",
-    letterSpacing: 0.5
-  },
+  recBadgeIdle: { backgroundColor: Colors.surface },
+  recDot: { width: 10, height: 10, borderRadius: 5 },
+  recDotActive: { backgroundColor: Colors.emergency },
+  recDotIdle: { backgroundColor: Colors.textSecondary },
+  recText: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700" },
   closeBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 12,
-    backgroundColor: "#1e293b"
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
   },
-  closeBtnText: {
-    color: "#f8fafc",
-    fontSize: 13,
-    fontWeight: "700"
-  },
+  closeBtnText: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700" },
   viewfinderContainer: {
     flex: 1,
-    position: "relative",
-    backgroundColor: "#000000",
+    backgroundColor: Colors.backgroundDeep,
     justifyContent: "center",
-    alignItems: "center"
-  },
-  permissionBox: {
     alignItems: "center",
-    padding: 24,
-    maxWidth: 320
   },
-  permIcon: {
-    fontSize: 48,
-    marginBottom: 16
-  },
+  permissionBox: { alignItems: "center", padding: Spacing.xl, gap: Spacing.md, maxWidth: 320 },
   permTitle: {
-    color: "#FFFFFF",
+    color: Colors.textPrimary,
     fontSize: 18,
-    fontWeight: "800",
+    fontWeight: "700",
     textAlign: "center",
-    marginBottom: 8
+    fontFamily: FontFamily.heading,
   },
-  permSub: {
-    color: "#94a3b8",
-    fontSize: 13,
-    textAlign: "center",
-    marginBottom: 20
-  },
+  permSub: { color: Colors.textSecondary, fontSize: 13, textAlign: "center" },
   grantBtn: {
-    backgroundColor: "#ec4899",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 14
+    minHeight: TouchTarget.min,
+    backgroundColor: Colors.primary,
+    paddingHorizontal: Spacing.xl,
+    borderRadius: Radii.control,
+    justifyContent: "center",
   },
-  grantBtnText: {
-    color: "#FFFFFF",
-    fontWeight: "800",
-    fontSize: 14
-  },
+  grantBtnText: { color: Colors.textOnPrimary, fontWeight: "700", fontSize: 14 },
   watermarkOverlay: {
     position: "absolute",
-    bottom: 20,
-    left: 20,
-    right: 20,
-    backgroundColor: "rgba(8, 13, 26, 0.75)",
-    padding: 12,
-    borderRadius: 12,
+    bottom: Spacing.lg,
+    left: Spacing.lg,
+    right: Spacing.lg,
+    backgroundColor: Colors.scrim,
+    padding: Spacing.md,
+    borderRadius: Radii.control,
     borderWidth: 1,
-    borderColor: "rgba(56, 189, 248, 0.4)"
+    borderColor: Colors.border,
   },
-  watermarkTitle: {
-    color: "#ec4899",
-    fontSize: 11,
-    fontWeight: "900",
-    letterSpacing: 0.5,
-    marginBottom: 2
-  },
+  watermarkTitle: { color: Colors.primary, fontSize: 11, fontWeight: "700" },
   watermarkGPS: {
-    color: "#38bdf8",
+    color: Colors.textPrimary,
     fontSize: 13,
-    fontWeight: "800",
-    fontFamily: Platform.OS === "ios" ? "Courier" : "monospace"
+    fontWeight: "700",
+    fontFamily: FontFamily.mono,
+    marginTop: 2,
   },
-  watermarkMeta: {
-    color: "#94a3b8",
-    fontSize: 10,
-    marginTop: 2
-  },
+  watermarkMeta: { color: Colors.textSecondary, fontSize: 11, marginTop: 2 },
   controlsBar: {
     flexDirection: "row",
     justifyContent: "space-around",
     alignItems: "center",
-    paddingVertical: 24,
-    paddingHorizontal: 20,
-    backgroundColor: "#0d1527",
+    paddingVertical: Spacing.xl,
+    paddingHorizontal: Spacing.lg,
+    backgroundColor: Colors.surfaceMuted,
     borderTopWidth: 1,
-    borderTopColor: "#1e293b"
+    borderTopColor: Colors.border,
   },
   iconBtn: {
     alignItems: "center",
     justifyContent: "center",
     width: 60,
     height: 60,
-    borderRadius: 30,
-    backgroundColor: "#1e293b"
+    borderRadius: Radii.pill,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
-  iconBtnActive: {
-    backgroundColor: "#3b82f6"
-  },
-  iconBtnText: {
-    fontSize: 20
-  },
-  iconBtnSub: {
-    color: "#94a3b8",
-    fontSize: 10,
-    fontWeight: "700",
-    marginTop: 2
-  },
+  iconBtnActive: { backgroundColor: Colors.primarySoft, borderColor: Colors.primary },
+  iconBtnSub: { color: Colors.textSecondary, fontSize: 10, fontWeight: "700", marginTop: 2 },
   recordBtn: {
-    width: 76,
-    height: 76,
-    borderRadius: 38,
+    width: 72,
+    height: 72,
+    borderRadius: 36,
     borderWidth: 4,
     alignItems: "center",
-    justifyContent: "center"
+    justifyContent: "center",
   },
-  recordBtnIdle: {
-    borderColor: "#ec4899",
-    backgroundColor: "rgba(236, 72, 153, 0.2)"
-  },
-  recordBtnActive: {
-    borderColor: "#ef4444",
-    backgroundColor: "rgba(239, 68, 68, 0.2)"
-  },
-  recordCircle: {
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    backgroundColor: "#ec4899"
-  },
-  recordSquare: {
-    width: 32,
-    height: 32,
-    borderRadius: 6,
-    backgroundColor: "#ef4444"
-  },
+  recordBtnIdle: { borderColor: Colors.primary, backgroundColor: Colors.primarySoft },
+  recordBtnActive: { borderColor: Colors.emergency, backgroundColor: Colors.emergencySoft },
+  recordCircle: { width: 50, height: 50, borderRadius: 25, backgroundColor: Colors.emergency },
+  recordSquare: { width: 28, height: 28, borderRadius: 6, backgroundColor: Colors.emergency },
   footerNote: {
-    paddingHorizontal: 20,
-    paddingBottom: 24,
-    backgroundColor: "#0d1527",
-    alignItems: "center"
+    paddingHorizontal: Spacing.lg,
+    paddingBottom: Spacing.xl,
+    backgroundColor: Colors.surfaceMuted,
+    alignItems: "center",
   },
-  footerNoteText: {
-    color: "#64748b",
-    fontSize: 11,
-    textAlign: "center"
-  }
+  footerNoteText: { color: Colors.textSecondary, fontSize: 11, textAlign: "center" },
 });

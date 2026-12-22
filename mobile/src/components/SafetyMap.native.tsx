@@ -1,20 +1,34 @@
-import React, { useRef, useMemo, useEffect, useState } from "react";
-import { View, StyleSheet, Platform, Text, TouchableOpacity, Modal, SafeAreaView } from "react-native";
-import { getEffectiveMapConfig, offlineMapManager } from "../services/offline-map-manager";
-import { TrailPoint, calculateTrailDistanceKm } from "../services/location-trail";
-import type { SafetyHazardReport } from "../services/safety-radar";
-
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Map,
+  Modal,
+  Platform,
+  SafeAreaView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import {
   Camera,
   GeoJSONSource,
   Layer,
+  Map,
   Marker,
   type CameraRef,
   type MapRef,
 } from "@maplibre/maplibre-react-native";
+import { getEffectiveMapConfig, offlineMapManager } from "../services/offline-map-manager";
+import {
+  TrailPoint,
+  calculateTrailDistanceKm,
+  filterOutlierPoints,
+  isValidCoordinate,
+} from "../services/location-trail";
+import type { SafetyHazardReport } from "../services/safety-radar";
+import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../theme/tokens";
 
-interface SafetyMapProps {
+export interface SafetyMapProps {
   latitude?: number | null;
   longitude?: number | null;
   accuracy?: number;
@@ -24,6 +38,7 @@ interface SafetyMapProps {
   destination?: { latitude: number; longitude: number; label?: string } | null;
   safetyZones?: SafetyHazardReport[];
   isSosActive?: boolean;
+  isOfflineSimulated?: boolean;
   height?: number;
   onOpenMapManager?: () => void;
   onSendLocation?: () => void;
@@ -46,10 +61,11 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
   accuracy = 12,
   locationTrail = [],
   routeCoordinates = [],
-  routeColor = "#10b981",
+  routeColor = Colors.primary,
   destination = null,
   safetyZones = [],
   isSosActive = false,
+  isOfflineSimulated = false,
   height = 310,
   onOpenMapManager,
   onSendLocation,
@@ -71,50 +87,45 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
     isCovered: false,
   });
 
-  const hasCoords =
-    typeof latitude === "number" &&
-    typeof longitude === "number" &&
-    !isNaN(latitude) &&
-    !isNaN(longitude);
+  const hasCoords = isValidCoordinate(latitude, longitude);
+  const userLngLat: [number, number] | null = useMemo(
+    () => (hasCoords ? [longitude as number, latitude as number] : null),
+    [hasCoords, latitude, longitude]
+  );
 
-  // GeoJSON standard: [longitude, latitude]
-  const userLngLat: [number, number] = useMemo(() => {
-    if (hasCoords) return [longitude as number, latitude as number];
-    return [77.209, 28.6139]; // default initial center while acquiring GPS
-  }, [latitude, longitude, hasCoords]);
+  const filteredTrail = useMemo(() => filterOutlierPoints(locationTrail), [locationTrail]);
+  const trailDistanceKm = useMemo(() => calculateTrailDistanceKm(filteredTrail), [filteredTrail]);
+  const hasDemoZones = useMemo(() => safetyZones.some((z) => Boolean(z.isDemo)), [safetyZones]);
 
   const activeCameraRef = isFullscreen ? fullCameraRef : inlineCameraRef;
   const activeMapRef = isFullscreen ? fullMapRef : inlineMapRef;
 
-  // Center once on first GPS lock, and fit bounds once when destination changes — never snap-override user zoom/pan on GPS ticks.
   useEffect(() => {
-    if (Platform.OS === "web") return;
+    if (Platform.OS === "web" || !userLngLat) return;
 
     const destKey =
-      destination && typeof destination.latitude === "number" && typeof destination.longitude === "number"
+      destination && isValidCoordinate(destination.latitude, destination.longitude)
         ? `${destination.latitude.toFixed(4)},${destination.longitude.toFixed(4)}`
         : null;
 
     if (destKey && destKey !== lastDestinationKeyRef.current && destination) {
       lastDestinationKeyRef.current = destKey;
-      if (hasCoords) {
-        const minLng = Math.min(userLngLat[0], destination.longitude);
-        const maxLng = Math.max(userLngLat[0], destination.longitude);
-        const minLat = Math.min(userLngLat[1], destination.latitude);
-        const maxLat = Math.max(userLngLat[1], destination.latitude);
-        if (maxLng - minLng > 0.001 || maxLat - minLat > 0.001) {
-          activeCameraRef.current?.fitBounds([minLng, minLat, maxLng, maxLat], {
-            padding: { top: 64, right: 72, bottom: 64, left: 48 },
-            duration: 500,
-          });
-          return;
-        }
+      const minLng = Math.min(userLngLat[0], destination.longitude);
+      const maxLng = Math.max(userLngLat[0], destination.longitude);
+      const minLat = Math.min(userLngLat[1], destination.latitude);
+      const maxLat = Math.max(userLngLat[1], destination.latitude);
+      if (maxLng - minLng > 0.001 || maxLat - minLat > 0.001) {
+        activeCameraRef.current?.fitBounds([minLng, minLat, maxLng, maxLat], {
+          padding: { top: 64, right: 72, bottom: 64, left: 48 },
+          duration: 500,
+        });
+      } else {
+        activeCameraRef.current?.easeTo({
+          center: [destination.longitude, destination.latitude],
+          zoom: 14,
+          duration: 500,
+        });
       }
-      activeCameraRef.current?.easeTo({
-        center: [destination.longitude, destination.latitude],
-        zoom: 14,
-        duration: 500,
-      });
       return;
     }
 
@@ -122,7 +133,7 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
       lastDestinationKeyRef.current = null;
     }
 
-    if (hasCoords && !hasCenteredOnGpsRef.current) {
+    if (!hasCenteredOnGpsRef.current) {
       hasCenteredOnGpsRef.current = true;
       centerRef.current = userLngLat;
       zoomRef.current = DEFAULT_MAP_ZOOM;
@@ -132,7 +143,7 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
         duration: 450,
       });
     }
-  }, [hasCoords, destination, userLngLat, activeCameraRef]);
+  }, [destination, userLngLat, activeCameraRef]);
 
   const handleStepZoom = async (delta: number) => {
     if (Platform.OS === "web") return;
@@ -143,7 +154,7 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
         currentZoom = queriedZoom;
       }
     } catch {
-      // Fallback to last tracked zoomRef
+      // Use last tracked zoomRef when query fails
     }
     const nextZoom = clampMapZoom(currentZoom + delta);
     zoomRef.current = nextZoom;
@@ -152,8 +163,9 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
 
   const handleRecenter = () => {
     if (Platform.OS === "web") return;
-    const target = hasCoords ? userLngLat : centerRef.current ?? userLngLat;
-    const nextZoom = Math.max(DEFAULT_MAP_ZOOM, zoomRef.current < 11 ? DEFAULT_MAP_ZOOM : zoomRef.current);
+    const target = userLngLat ?? centerRef.current;
+    if (!target) return;
+    const nextZoom = zoomRef.current < 11 ? DEFAULT_MAP_ZOOM : zoomRef.current;
     zoomRef.current = nextZoom;
     centerRef.current = target;
     activeCameraRef.current?.easeTo({
@@ -163,36 +175,39 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
     });
   };
 
-  // Check offline coverage whenever coordinates change
   useEffect(() => {
     let isMounted = true;
     if (hasCoords) {
-      offlineMapManager.isLocationCoveredOffline(longitude as number, latitude as number).then((res) => {
-        if (isMounted) setOfflineStatus(res);
-      });
+      offlineMapManager
+        .isLocationCoveredOffline(longitude as number, latitude as number)
+        .then((res) => {
+          if (isMounted) setOfflineStatus(res);
+        })
+        .catch(() => {});
     }
     return () => {
       isMounted = false;
     };
   }, [latitude, longitude, hasCoords]);
 
-  // Build GeoJSON LineString from recorded GPS travelled path in [longitude, latitude] order
   const trailCoords: [number, number][] = useMemo(() => {
-    const pts: [number, number][] = locationTrail
-      .filter((p) => typeof p.latitude === "number" && typeof p.longitude === "number")
-      .map((p) => [p.longitude, p.latitude]);
-
-    if (hasCoords && pts.length > 0) {
+    const pts: [number, number][] = filteredTrail.map((p) => [p.longitude, p.latitude]);
+    if (userLngLat && pts.length > 0) {
       const last = pts[pts.length - 1];
       if (last[0] !== userLngLat[0] || last[1] !== userLngLat[1]) {
-        pts.push(userLngLat);
+        const merged = filterOutlierPoints([
+          filteredTrail[filteredTrail.length - 1],
+          { latitude: userLngLat[1], longitude: userLngLat[0], timestamp: new Date().toISOString() },
+        ]);
+        if (merged.length === 2) {
+          pts.push(userLngLat);
+        }
       }
     }
     return pts;
-  }, [locationTrail, hasCoords, userLngLat]);
+  }, [filteredTrail, userLngLat]);
 
   const trailGeoJSON = useMemo(() => {
-    const coordinates = trailCoords.length >= 2 ? trailCoords : [userLngLat, userLngLat];
     return {
       type: "FeatureCollection" as const,
       features: [
@@ -200,21 +215,20 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
           type: "Feature" as const,
           geometry: {
             type: "LineString" as const,
-            coordinates,
+            coordinates: trailCoords,
           },
           properties: {
-            color: isSosActive ? "#ef4444" : "#38bdf8",
+            color: isSosActive ? Colors.emergency : Colors.primary,
           },
         },
       ],
     };
-  }, [trailCoords, userLngLat, isSosActive]);
+  }, [trailCoords, isSosActive]);
 
   const routeGeoJSON = useMemo(() => {
-    const coords =
-      routeCoordinates.length >= 2
-        ? routeCoordinates.map((p) => [p.longitude, p.latitude] as [number, number])
-        : [userLngLat, userLngLat];
+    const coords = routeCoordinates
+      .filter((p) => isValidCoordinate(p.latitude, p.longitude))
+      .map((p) => [p.longitude, p.latitude] as [number, number]);
     return {
       type: "FeatureCollection" as const,
       features: [
@@ -230,14 +244,38 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
         },
       ],
     };
-  }, [routeCoordinates, routeColor, userLngLat]);
+  }, [routeCoordinates, routeColor]);
 
-  const trailDistanceKm = useMemo(() => calculateTrailDistanceKm(locationTrail), [locationTrail]);
   const startCoord = trailCoords.length >= 2 ? trailCoords[0] : null;
+  const isActuallyOffline = (isOfflineSimulated || mapLoadError) && offlineStatus.isCovered;
+  const sourceBadgeLabel = isSosActive
+    ? "SOS live trace"
+    : isActuallyOffline
+    ? `Offline cache: ${offlineStatus.regionName || "saved"}`
+    : mapLoadError
+    ? "Tiles unavailable"
+    : mapConfig.providerName.includes("MapTiler")
+    ? "Online: MapTiler"
+    : "Online: OpenFreeMap";
 
   const renderMapCanvas = (fullscreenMode: boolean) => {
     const mapRefToUse = fullscreenMode ? fullMapRef : inlineMapRef;
     const camRefToUse = fullscreenMode ? fullCameraRef : inlineCameraRef;
+
+    if (!userLngLat) {
+      return (
+        <View
+          style={fullscreenMode ? styles.fullscreenMapCanvas : [styles.acquiringBox, { height }]}
+        >
+          <Ionicons name="locate-outline" size={32} color={Colors.primary} />
+          <Text style={styles.acquiringTitle}>Acquiring your location</Text>
+          <Text style={styles.acquiringSub}>
+            Waiting for a real GPS fix. No placeholder city coordinates are shown.
+          </Text>
+        </View>
+      );
+    }
+
     const initialCenter = centerRef.current ?? userLngLat;
     const initialZoom = clampMapZoom(zoomRef.current);
 
@@ -262,7 +300,7 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
           attribution={false}
           compass={false}
           scaleBar={true}
-          scaleBarPosition={{ top: 52, left: 10 }}
+          scaleBarPosition={{ top: 54, left: 10 }}
           dragPan={true}
           touchZoom={true}
           doubleTapZoom={true}
@@ -291,7 +329,7 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
             }}
           />
 
-          {/* Planned Safe/Fast Route Polyline */}
+          {/* Planned route (dashed line — visually distinct from solid travelled trace) */}
           {routeCoordinates.length >= 2 && (
             <GeoJSONSource id="planned-route-source" data={routeGeoJSON}>
               <Layer
@@ -299,9 +337,9 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
                 type="line"
                 style={{
                   lineColor: ["get", "color"],
-                  lineWidth: 4.5,
+                  lineWidth: 4,
                   lineOpacity: 0.9,
-                  lineDasharray: [2, 1.5],
+                  lineDasharray: [2, 2],
                   lineCap: "round",
                   lineJoin: "round",
                 }}
@@ -309,7 +347,7 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
             </GeoJSONSource>
           )}
 
-          {/* Travelled Location Trace Polyline */}
+          {/* Travelled trace (solid line, filtered for accuracy & implausible jumps) */}
           {trailCoords.length >= 2 && (
             <GeoJSONSource id="travelled-trace-source" data={trailGeoJSON}>
               <Layer
@@ -326,123 +364,134 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
             </GeoJSONSource>
           )}
 
-          {/* Trace Start Point Marker */}
           {startCoord && (
             <Marker id="trail-start-pin" lngLat={startCoord}>
               <View style={styles.startPin}>
-                <Text style={styles.startPinText}>S</Text>
+                <Text style={styles.pinLetter}>S</Text>
               </View>
             </Marker>
           )}
 
-          {/* Community Safety Zones & Hazards */}
           {safetyZones.slice(0, 15).map((zone) => (
-            <Marker key={`zone-${zone.id}`} id={`zone-${zone.id}`} lngLat={[zone.longitude, zone.latitude]}>
-              <View style={[styles.zonePin, zone.severity === "SAFE" ? styles.zonePinSafe : styles.zonePinRisk]}>
-                <Text style={styles.zonePinText}>{zone.severity === "SAFE" ? "🛡️" : "🚨"}</Text>
+            <Marker
+              key={`zone-${zone.id}`}
+              id={`zone-${zone.id}`}
+              lngLat={[zone.longitude, zone.latitude]}
+            >
+              <View style={styles.zonePinWrap}>
+                {zone.isDemo ? <Text style={styles.demoTag}>Demo</Text> : null}
+                <View
+                  style={[
+                    styles.zonePin,
+                    zone.severity === "SAFE" ? styles.zonePinSafe : styles.zonePinRisk,
+                  ]}
+                >
+                  <Ionicons
+                    name={zone.severity === "SAFE" ? "shield-outline" : "warning-outline"}
+                    size={13}
+                    color={Colors.white}
+                  />
+                </View>
               </View>
             </Marker>
           ))}
 
-          {/* Route Destination Marker */}
-          {destination && (
+          {destination && isValidCoordinate(destination.latitude, destination.longitude) && (
             <Marker id="route-dest-pin" lngLat={[destination.longitude, destination.latitude]}>
               <View style={styles.destPin}>
-                <Text style={styles.destPinText}>D</Text>
+                <Text style={styles.pinLetter}>D</Text>
               </View>
             </Marker>
           )}
 
-          {/* Live User Pulsing Location Marker */}
-          {hasCoords && (
-            <Marker id="user-location-pulse" lngLat={userLngLat}>
-              <View style={[styles.pulsePin, isSosActive && styles.pulsePinSos]}>
-                <View style={styles.innerDot} />
-              </View>
-            </Marker>
-          )}
+          <Marker id="user-location-pulse" lngLat={userLngLat}>
+            <View style={[styles.pulsePin, isSosActive && styles.pulsePinSos]}>
+              <View style={styles.innerDot} />
+            </View>
+          </Marker>
         </Map>
 
-        {/* Top Left Offline / SOS Status Pill */}
+        {/* Honest map source badge */}
         <View style={styles.badgeOverlay}>
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={onOpenMapManager}
+            style={styles.badgeTouchable}
             accessibilityRole="button"
-            accessibilityLabel="Manage offline maps"
+            accessibilityLabel={`${sourceBadgeLabel}. Tap to manage offline map cache`}
           >
+            <Ionicons
+              name={
+                isSosActive
+                  ? "warning"
+                  : isActuallyOffline
+                  ? "cloud-offline-outline"
+                  : mapLoadError
+                  ? "alert-circle-outline"
+                  : "globe-outline"
+              }
+              size={14}
+              color={isSosActive ? Colors.emergency : mapLoadError ? Colors.warning : Colors.primary}
+            />
             <Text style={[styles.badgeText, isSosActive && styles.badgeTextSos]}>
-              {isSosActive
-                ? "🚨 SOS ACTIVE • LIVE"
-                : offlineStatus.isCovered
-                ? `🟢 OFFLINE: ${offlineStatus.regionName}`
-                : "🗺️ OFFLINE MAPS ⚙️"}
+              {sourceBadgeLabel}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {!hasCoords && (
-          <View style={styles.gpsAcquiringPill}>
-            <Text style={styles.gpsAcquiringText}>📡 Finding GPS...</Text>
+        {hasDemoZones ? (
+          <View style={styles.demoDataBanner}>
+            <Text style={styles.demoDataText}>Demo data pins enabled</Text>
           </View>
-        )}
+        ) : null}
 
-        {/* Large One-Handed Right-Side Zoom & Accessibility Controls */}
+        {/* Large 48dp+ right-side accessible controls */}
         <View style={styles.rightControlsRail}>
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() => void handleStepZoom(ZOOM_STEP)}
             style={styles.mapCtrlBtn}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             accessibilityRole="button"
             accessibilityLabel="Zoom in map"
           >
-            <Text style={styles.mapCtrlBtnText}>+</Text>
+            <Ionicons name="add" size={24} color={Colors.textPrimary} />
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() => void handleStepZoom(-ZOOM_STEP)}
             style={styles.mapCtrlBtn}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             accessibilityRole="button"
             accessibilityLabel="Zoom out map"
           >
-            <Text style={styles.mapCtrlBtnText}>−</Text>
+            <Ionicons name="remove" size={24} color={Colors.textPrimary} />
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={handleRecenter}
-            style={[styles.mapCtrlBtn, styles.mapCtrlCenterBtn]}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            style={[styles.mapCtrlBtn, styles.mapCtrlPrimary]}
             accessibilityRole="button"
             accessibilityLabel="Center map on my location"
           >
-            <Text style={styles.mapCtrlEmoji}>🎯</Text>
+            <Ionicons name="locate-outline" size={22} color={Colors.primary} />
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() => setIsFullscreen(!fullscreenMode)}
-            style={[styles.mapCtrlBtn, styles.mapCtrlExpandBtn]}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            style={styles.mapCtrlBtn}
             accessibilityRole="button"
             accessibilityLabel={fullscreenMode ? "Exit full screen map" : "Open full screen map"}
           >
-            <Text style={styles.mapCtrlEmoji}>{fullscreenMode ? "✕" : "⛶"}</Text>
+            <Ionicons
+              name={fullscreenMode ? "contract-outline" : "expand-outline"}
+              size={22}
+              color={Colors.textPrimary}
+            />
           </TouchableOpacity>
         </View>
 
-        {mapLoadError && !offlineStatus.isCovered && (
-          <View style={styles.errorToast}>
-            <Text style={styles.errorToastText}>
-              ⚠️ Map tiles offline — check internet or download region
-            </Text>
-          </View>
-        )}
-
-        {/* Attribution pinned cleanly at bottom-left, clear of right-side zoom buttons */}
         <View style={styles.attributionBadge}>
           <Text style={styles.attributionText}>{mapConfig.attribution}</Text>
         </View>
@@ -450,24 +499,15 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
     );
   };
 
-  // Render Web platform fallback
   if (Platform.OS === "web" || !Map) {
     return (
       <View style={[styles.container, { minHeight: height }]}>
-        <View style={[styles.webFallbackContainer, { height }]}>
-          <Text style={styles.webFallbackTitle}>🗺️ Citizen Safety Live Location & Trace</Text>
-          <Text style={styles.webFallbackSub}>
-            Native MapLibre street map active on Android & iOS ({mapConfig.providerName}).
-          </Text>
-          <View style={styles.webCoordsBadge}>
-            <Text style={styles.webCoordsText}>
-              {hasCoords
-                ? `📍 GPS: ${latitude?.toFixed(4)}, ${longitude?.toFixed(4)} (±${accuracy}m)`
-                : "📍 GPS: Locating Device..."}
-            </Text>
-          </View>
-          <Text style={styles.webOfflineNotice}>
-            🧭 Travelled Trace: {locationTrail.length} pts • {trailDistanceKm.toFixed(2)} km
+        <View style={[styles.acquiringBox, { height }]}>
+          <Ionicons name="map-outline" size={32} color={Colors.primary} />
+          <Text style={styles.acquiringTitle}>Live safety map</Text>
+          <Text style={styles.acquiringSub}>
+            Native MapLibre renders on Android and iOS ({sourceBadgeLabel}).
+            {hasCoords ? ` GPS ready (±${Math.round(accuracy)}m).` : " Waiting for GPS fix."}
           </Text>
         </View>
       </View>
@@ -478,50 +518,62 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
     <View style={styles.container}>
       {renderMapCanvas(false)}
 
-      {/* High-Contrast Accessible Footer Bar (Never Overlaps Map or Attribution) */}
+      {/* Non-overlapping accessible footer bar */}
       <View style={styles.footerBar}>
-        <View style={styles.traceSummaryPill}>
-          <Text style={styles.traceSummaryText} numberOfLines={1}>
-            🧭 {trailDistanceKm.toFixed(2)} km ({locationTrail.length} pts)
-          </Text>
+        <View style={styles.legendRow}>
+          <View style={styles.legendItem}>
+            <View style={[styles.legendSwatchSolid, isSosActive && { backgroundColor: Colors.emergency }]} />
+            <Text style={styles.legendText}>
+              Trace: {trailDistanceKm.toFixed(2)} km ({filteredTrail.length} pts)
+            </Text>
+          </View>
+          {routeCoordinates.length >= 2 ? (
+            <View style={styles.legendItem}>
+              <View style={[styles.legendSwatchDashed, { borderColor: routeColor }]} />
+              <Text style={styles.legendText}>Planned route</Text>
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.footerButtons}>
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={handleRecenter}
-            style={styles.footerActionBtn}
+            disabled={!hasCoords}
+            style={[styles.footerBtn, !hasCoords && styles.disabledBtn]}
             accessibilityRole="button"
             accessibilityLabel="Center on my location"
           >
-            <Text style={styles.footerActionText}>🎯 My Spot</Text>
+            <Ionicons name="locate-outline" size={16} color={Colors.primary} />
+            <Text style={styles.footerBtnText}>My spot</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() => setIsFullscreen(true)}
-            style={[styles.footerActionBtn, styles.footerFullMapBtn]}
+            style={styles.footerBtn}
             accessibilityRole="button"
             accessibilityLabel="Open full screen map"
           >
-            <Text style={styles.footerFullMapText}>⛶ Full Map</Text>
+            <Ionicons name="expand-outline" size={16} color={Colors.textPrimary} />
+            <Text style={styles.footerBtnText}>Full map</Text>
           </TouchableOpacity>
 
-          {onSendLocation && (
+          {onSendLocation ? (
             <TouchableOpacity
               activeOpacity={0.8}
               onPress={onSendLocation}
-              style={[styles.footerActionBtn, styles.footerSendBtn]}
+              style={[styles.footerBtn, styles.footerSendBtn]}
               accessibilityRole="button"
-              accessibilityLabel="Send my location"
+              accessibilityLabel="Share my location"
             >
-              <Text style={styles.footerSendText}>📤 Send</Text>
+              <Ionicons name="share-outline" size={16} color={Colors.textOnPrimary} />
+              <Text style={styles.footerSendText}>Share</Text>
             </TouchableOpacity>
-          )}
+          ) : null}
         </View>
       </View>
 
-      {/* Dedicated Fullscreen Map Modal (Zero ScrollView Interference) */}
       <Modal
         visible={isFullscreen}
         animationType="slide"
@@ -535,12 +587,13 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
               style={styles.fullscreenBackBtn}
               activeOpacity={0.8}
               accessibilityRole="button"
-              accessibilityLabel="Back to safety screen"
+              accessibilityLabel="Back to previous screen"
             >
-              <Text style={styles.fullscreenBackText}>← Back</Text>
+              <Ionicons name="arrow-back" size={20} color={Colors.textPrimary} />
+              <Text style={styles.fullscreenBackText}>Back</Text>
             </TouchableOpacity>
             <Text style={styles.fullscreenTitle}>
-              {isSosActive ? "🚨 Live SOS Map" : "🗺️ Live Safety Map"}
+              {isSosActive ? "Live SOS map" : "Live map"}
             </Text>
             {onSendLocation ? (
               <TouchableOpacity
@@ -548,18 +601,17 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
                   setIsFullscreen(false);
                   onSendLocation();
                 }}
-                style={styles.fullscreenSendBtn}
-                activeOpacity={0.8}
+                style={styles.fullscreenShareBtn}
                 accessibilityRole="button"
-                accessibilityLabel="Share live location"
+                accessibilityLabel="Share location"
               >
-                <Text style={styles.fullscreenSendText}>📤 Share</Text>
+                <Ionicons name="share-outline" size={18} color={Colors.textOnPrimary} />
+                <Text style={styles.fullscreenShareText}>Share</Text>
               </TouchableOpacity>
             ) : (
               <View style={{ width: 72 }} />
             )}
           </View>
-
           {renderMapCanvas(true)}
         </SafeAreaView>
       </Modal>
@@ -570,333 +622,219 @@ export const SafetyMap: React.FC<SafetyMapProps> = ({
 const styles = StyleSheet.create({
   container: {
     width: "100%",
-    borderRadius: 20,
+    borderRadius: Radii.panel,
     overflow: "hidden",
-    borderWidth: 1.5,
-    borderColor: "#1e3a8a",
-    backgroundColor: "#080d1a",
+    borderWidth: 1,
+    borderColor: Colors.border,
+    backgroundColor: Colors.surfaceMuted,
   },
-  mapCanvas: {
+  mapCanvas: { width: "100%", position: "relative" },
+  fullscreenMapCanvas: { flex: 1, width: "100%", position: "relative" },
+  map: { flex: 1 },
+  acquiringBox: {
     width: "100%",
-    position: "relative",
+    backgroundColor: Colors.backgroundDeep,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: Spacing.xl,
+    gap: Spacing.sm,
   },
-  fullscreenMapCanvas: {
-    flex: 1,
-    width: "100%",
-    position: "relative",
+  acquiringTitle: {
+    color: Colors.textPrimary,
+    fontSize: 15,
+    fontWeight: "700",
+    fontFamily: FontFamily.heading,
   },
-  map: {
-    flex: 1,
+  acquiringSub: {
+    color: Colors.textSecondary,
+    fontSize: 12,
+    textAlign: "center",
+    lineHeight: 17,
   },
   startPin: {
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: "#0284c7",
-    borderWidth: 2.5,
-    borderColor: "#ffffff",
+    backgroundColor: Colors.surface,
+    borderWidth: 2,
+    borderColor: Colors.primary,
     alignItems: "center",
     justifyContent: "center",
-  },
-  startPinText: {
-    color: "#ffffff",
-    fontSize: 11,
-    fontWeight: "900",
   },
   destPin: {
     width: 26,
     height: 26,
     borderRadius: 13,
-    backgroundColor: "#be185d",
-    borderWidth: 2.5,
-    borderColor: "#ffffff",
+    backgroundColor: Colors.warning,
+    borderWidth: 2,
+    borderColor: Colors.background,
     alignItems: "center",
     justifyContent: "center",
   },
-  destPinText: {
-    color: "#ffffff",
-    fontSize: 12,
-    fontWeight: "900",
+  pinLetter: { color: Colors.textPrimary, fontSize: 11, fontWeight: "800" },
+  zonePinWrap: { alignItems: "center" },
+  demoTag: {
+    backgroundColor: Colors.warning,
+    color: Colors.background,
+    fontSize: 9,
+    fontWeight: "800",
+    paddingHorizontal: 4,
+    borderRadius: 4,
+    marginBottom: 2,
   },
   zonePin: {
     width: 24,
     height: 24,
     borderRadius: 12,
     borderWidth: 1.5,
-    borderColor: "#ffffff",
+    borderColor: Colors.white,
     alignItems: "center",
     justifyContent: "center",
   },
-  zonePinSafe: {
-    backgroundColor: "#065f46",
-  },
-  zonePinRisk: {
-    backgroundColor: "#991b1b",
-  },
-  zonePinText: {
-    fontSize: 12,
-  },
-  gpsAcquiringPill: {
-    position: "absolute",
-    top: 48,
-    left: 10,
-    backgroundColor: "rgba(120, 53, 15, 0.94)",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    zIndex: 10,
-  },
-  gpsAcquiringText: {
-    color: "#fde68a",
-    fontSize: 11,
-    fontWeight: "800",
-  },
+  zonePinSafe: { backgroundColor: Colors.primary },
+  zonePinRisk: { backgroundColor: Colors.emergency },
   pulsePin: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: "rgba(56, 189, 248, 0.35)",
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: Colors.primarySoft,
     borderWidth: 3,
-    borderColor: "#38bdf8",
+    borderColor: Colors.primary,
     alignItems: "center",
     justifyContent: "center",
   },
   pulsePinSos: {
-    backgroundColor: "rgba(239, 68, 68, 0.45)",
-    borderColor: "#ef4444",
+    backgroundColor: Colors.emergencySoft,
+    borderColor: Colors.emergency,
   },
-  innerDot: {
-    width: 11,
-    height: 11,
-    borderRadius: 5.5,
-    backgroundColor: "#FFFFFF",
-  },
+  innerDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: Colors.white },
   badgeOverlay: {
     position: "absolute",
-    top: 10,
-    left: 10,
-    backgroundColor: "rgba(13, 21, 39, 0.94)",
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: "#38bdf8",
+    top: Spacing.sm,
+    left: Spacing.sm,
+    backgroundColor: Colors.scrim,
+    borderRadius: Radii.control,
+    borderWidth: 1,
+    borderColor: Colors.border,
     zIndex: 10,
   },
-  badgeText: {
-    color: "#38bdf8",
-    fontSize: 11,
-    fontWeight: "900",
-    letterSpacing: 0.4,
+  badgeTouchable: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+    minHeight: 36,
   },
-  badgeTextSos: {
-    color: "#ef4444",
+  badgeText: { color: Colors.textPrimary, fontSize: 11, fontWeight: "700" },
+  badgeTextSos: { color: Colors.emergency },
+  demoDataBanner: {
+    position: "absolute",
+    top: 48,
+    left: Spacing.sm,
+    backgroundColor: Colors.warning,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 3,
+    zIndex: 10,
   },
+  demoDataText: { color: Colors.background, fontSize: 10, fontWeight: "800" },
   rightControlsRail: {
     position: "absolute",
-    right: 10,
-    top: 10,
-    gap: 8,
+    right: Spacing.sm,
+    top: Spacing.sm,
+    gap: Spacing.sm,
     zIndex: 15,
   },
   mapCtrlBtn: {
-    width: 46,
-    height: 46,
-    borderRadius: 14,
-    backgroundColor: "rgba(13, 21, 39, 0.94)",
-    borderWidth: 1.5,
-    borderColor: "#38bdf8",
+    width: TouchTarget.min,
+    height: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.scrim,
+    borderWidth: 1,
+    borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
     elevation: 4,
   },
-  mapCtrlCenterBtn: {
-    borderColor: "#10b981",
-  },
-  mapCtrlExpandBtn: {
-    borderColor: "#f59e0b",
-  },
-  mapCtrlBtnText: {
-    color: "#ffffff",
-    fontSize: 26,
-    fontWeight: "800",
-    lineHeight: 28,
-  },
-  mapCtrlEmoji: {
-    color: "#ffffff",
-    fontSize: 18,
-    fontWeight: "800",
-  },
-  errorToast: {
-    position: "absolute",
-    top: 50,
-    left: 10,
-    right: 68,
-    backgroundColor: "rgba(120, 53, 15, 0.94)",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    zIndex: 10,
-  },
-  errorToastText: {
-    color: "#fef3c7",
-    fontSize: 11,
-    fontWeight: "700",
-  },
+  mapCtrlPrimary: { borderColor: Colors.primary },
   attributionBadge: {
     position: "absolute",
     bottom: 6,
-    left: 8,
-    backgroundColor: "rgba(8, 13, 26, 0.85)",
+    left: Spacing.sm,
+    backgroundColor: Colors.scrim,
     paddingHorizontal: 6,
-    paddingVertical: 3,
+    paddingVertical: 2,
     borderRadius: 4,
     zIndex: 10,
   },
-  attributionText: {
-    color: "#cbd5e1",
-    fontSize: 9,
-    fontWeight: "600",
-  },
+  attributionText: { color: Colors.textSecondary, fontSize: 9, fontWeight: "600" },
   footerBar: {
-    backgroundColor: "#0b1326",
+    backgroundColor: Colors.backgroundDeep,
     borderTopWidth: 1,
-    borderTopColor: "#1e293b",
-    paddingHorizontal: 10,
-    paddingVertical: 10,
-    gap: 8,
+    borderTopColor: Colors.border,
+    padding: Spacing.md,
+    gap: Spacing.sm,
   },
-  traceSummaryPill: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  traceSummaryText: {
-    color: "#e2e8f0",
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  footerButtons: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-  footerActionBtn: {
+  legendRow: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.md, alignItems: "center" },
+  legendItem: { flexDirection: "row", alignItems: "center", gap: Spacing.xs },
+  legendSwatchSolid: { width: 16, height: 3, backgroundColor: Colors.primary, borderRadius: 2 },
+  legendSwatchDashed: { width: 16, height: 0, borderTopWidth: 2.5, borderStyle: "dashed" },
+  legendText: { color: Colors.textSecondary, fontSize: 12, fontWeight: "600" },
+  footerButtons: { flexDirection: "row", gap: Spacing.sm },
+  footerBtn: {
     flex: 1,
-    minHeight: 42,
-    borderRadius: 11,
-    backgroundColor: "#13223d",
-    borderWidth: 1.5,
-    borderColor: "#38bdf8",
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 8,
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
   },
-  footerActionText: {
-    color: "#e0f2fe",
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  footerFullMapBtn: {
-    borderColor: "#f59e0b",
-    backgroundColor: "#1f1a0d",
-  },
-  footerFullMapText: {
-    color: "#fef3c7",
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  footerSendBtn: {
-    borderColor: "#22c55e",
-    backgroundColor: "#14532d",
-  },
-  footerSendText: {
-    color: "#ffffff",
-    fontSize: 12,
-    fontWeight: "900",
-  },
-  fullscreenModalRoot: {
-    flex: 1,
-    backgroundColor: "#080d1a",
-  },
+  footerBtnText: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700" },
+  footerSendBtn: { backgroundColor: Colors.primary, borderColor: Colors.primary },
+  footerSendText: { color: Colors.textOnPrimary, fontSize: 12, fontWeight: "800" },
+  disabledBtn: { opacity: 0.45 },
+  fullscreenModalRoot: { flex: 1, backgroundColor: Colors.background },
   fullscreenHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    backgroundColor: "#0b1326",
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+    backgroundColor: Colors.surfaceMuted,
     borderBottomWidth: 1,
-    borderBottomColor: "#1e293b",
+    borderBottomColor: Colors.border,
   },
   fullscreenBackBtn: {
-    minHeight: 42,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    backgroundColor: "#1e293b",
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
     borderWidth: 1,
-    borderColor: "#475569",
+    borderColor: Colors.border,
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    gap: Spacing.xs,
   },
-  fullscreenBackText: {
-    color: "#ffffff",
-    fontSize: 14,
-    fontWeight: "900",
-  },
+  fullscreenBackText: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700" },
   fullscreenTitle: {
-    color: "#ffffff",
+    color: Colors.textPrimary,
     fontSize: 16,
-    fontWeight: "900",
-  },
-  fullscreenSendBtn: {
-    minHeight: 42,
-    paddingHorizontal: 14,
-    borderRadius: 12,
-    backgroundColor: "#15803d",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  fullscreenSendText: {
-    color: "#ffffff",
-    fontSize: 13,
-    fontWeight: "900",
-  },
-  webFallbackContainer: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 20,
-    backgroundColor: "#091124",
-  },
-  webFallbackTitle: {
-    color: "#ec4899",
-    fontWeight: "800",
-    fontSize: 15,
-    marginBottom: 6,
-  },
-  webFallbackSub: {
-    color: "#94a3b8",
-    fontSize: 12,
-    textAlign: "center",
-    marginBottom: 10,
-  },
-  webCoordsBadge: {
-    backgroundColor: "#0d1b38",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#1e3a8a",
-    marginBottom: 8,
-  },
-  webCoordsText: {
-    color: "#38bdf8",
-    fontSize: 11,
     fontWeight: "700",
+    fontFamily: FontFamily.heading,
   },
-  webOfflineNotice: {
-    color: "#34d399",
-    fontSize: 11,
-    fontWeight: "700",
+  fullscreenShareBtn: {
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
   },
+  fullscreenShareText: { color: Colors.textOnPrimary, fontSize: 13, fontWeight: "800" },
 });

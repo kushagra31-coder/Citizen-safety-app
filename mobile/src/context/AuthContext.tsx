@@ -8,7 +8,8 @@ interface AuthContextType {
   session: Session | null;
   user: User | null;
   loading: boolean;
-  signIn: (email: string, password: string) => Promise<{ error: string | null }>;
+  isDemoSession: boolean;
+  signIn: (email: string, password: string) => Promise<{ error: string | null; needsEmailConfirmation?: boolean }>;
   signUp: (
     email: string,
     password: string,
@@ -23,6 +24,7 @@ const AuthContext = createContext<AuthContextType>({
   session: null,
   user: null,
   loading: true,
+  isDemoSession: false,
   signIn: async () => ({ error: "Not initialized" }),
   signUp: async () => ({ error: "Not initialized" }),
   signOut: async () => ({ error: "Not initialized" }),
@@ -136,8 +138,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(mockUser);
   };
 
+  const isDemoSession = session?.access_token === "mock-demo-access-token";
+
   return (
-    <AuthContext.Provider value={{ session, user, loading, signIn, signUp, signOut, loginAsDemo }}>
+    <AuthContext.Provider value={{ session, user, loading, isDemoSession, signIn, signUp, signOut, loginAsDemo }}>
       {children}
     </AuthContext.Provider>
   );

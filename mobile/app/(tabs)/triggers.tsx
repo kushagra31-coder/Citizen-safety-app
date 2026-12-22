@@ -1,22 +1,28 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  View,
+  Alert,
+  Linking,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
-  ScrollView,
-  Switch,
-  StyleSheet,
-  Alert,
-  Linking
+  View,
 } from "react-native";
 import { Audio } from "expo-av";
 import * as Location from "expo-location";
+import { Ionicons } from "@expo/vector-icons";
 import { generateSecureUUID } from "../../src/utils/uuid";
-import { voiceTriggerEngine, VoiceSensitivity, VoiceState } from "../../src/services/voice-trigger";
 import {
-  shakeDetector,
+  VoiceSensitivity,
+  VoiceState,
+  voiceTriggerEngine,
+} from "../../src/services/voice-trigger";
+import {
   AccelerometerSample,
   ShakeSensitivity,
+  shakeDetector,
 } from "../../src/services/shake-detector";
 import { createIncidentAPI } from "../../src/services/api";
 import { offlineOutbox } from "../../src/services/offline-outbox";
@@ -24,6 +30,16 @@ import {
   getSosHandoffMode,
   triggerAutomaticRelationAlerts,
 } from "../../src/services/emergency-contacts";
+import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
+
+const VOICE_CONFIRM_SECONDS = 5;
+
+const HELPLINES = [
+  { number: "112", label: "Emergency", icon: "call-outline" as const },
+  { number: "1091", label: "Women", icon: "shield-outline" as const },
+  { number: "1930", label: "Cyber", icon: "lock-closed-outline" as const },
+  { number: "1098", label: "Child", icon: "people-outline" as const },
+];
 
 export default function TriggersScreen() {
   const [shakeEnabled, setShakeEnabled] = useState(() => shakeDetector.isEnabled());
@@ -31,15 +47,24 @@ export default function TriggersScreen() {
     shakeDetector.getSensitivity()
   );
   const [accelSample, setAccelSample] = useState<AccelerometerSample | null>(null);
-  const [sensorSosBanner, setSensorSosBanner] = useState<string | null>(null);
+  const [sensorBanner, setSensorBanner] = useState<string | null>(null);
+
   const [voiceEnabled, setVoiceEnabled] = useState(false);
-  const [sensitivity, setSensitivity] = useState<VoiceSensitivity>("normal");
+  const [voiceSensitivity, setVoiceSensitivity] = useState<VoiceSensitivity>("normal");
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [liveTranscript, setLiveTranscript] = useState<string>("");
   const [audioLevel, setAudioLevel] = useState<number>(0);
+
+  // Voice confirmation window prevents bare false-positive shouts from immediately firing SOS
+  const [pendingVoiceConfirm, setPendingVoiceConfirm] = useState<{
+    phrase: string;
+    secondsLeft: number;
+  } | null>(null);
+  const confirmTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const [sirenPlaying, setSirenPlaying] = useState(false);
   const soundRef = useRef<Audio.Sound | null>(null);
-  const isVoiceFiringRef = useRef(false);
+  const isFiringRef = useRef(false);
 
   useEffect(() => {
     void shakeDetector.setEnabled(shakeEnabled);
@@ -50,43 +75,59 @@ export default function TriggersScreen() {
   }, [shakeSensitivity]);
 
   useEffect(() => {
-    const unsubSamples = shakeDetector.subscribeSamples((sample) => {
-      setAccelSample(sample);
-    });
+    const unsub = shakeDetector.subscribeSamples(setAccelSample);
     return () => {
-      unsubSamples();
-    };
-  }, []);
-
-  useEffect(() => {
-    return () => {
+      unsub();
+      if (confirmTimerRef.current) clearInterval(confirmTimerRef.current);
       void voiceTriggerEngine.stopListening();
       if (soundRef.current) {
-        soundRef.current.unloadAsync();
+        void soundRef.current.unloadAsync();
       }
     };
   }, []);
 
+  const cancelVoiceConfirm = () => {
+    if (confirmTimerRef.current) {
+      clearInterval(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+    setPendingVoiceConfirm(null);
+    setSensorBanner("Voice alert cancelled — no SOS was sent.");
+  };
+
+  const openVoiceConfirmWindow = (phrase: string) => {
+    if (confirmTimerRef.current) clearInterval(confirmTimerRef.current);
+    setPendingVoiceConfirm({ phrase, secondsLeft: VOICE_CONFIRM_SECONDS });
+    confirmTimerRef.current = setInterval(() => {
+      setPendingVoiceConfirm((prev) => {
+        if (!prev) return null;
+        if (prev.secondsLeft <= 1) {
+          if (confirmTimerRef.current) clearInterval(confirmTimerRef.current);
+          confirmTimerRef.current = null;
+          void dispatchSensorSOS("voice_keyword", prev.phrase);
+          return null;
+        }
+        return { ...prev, secondsLeft: prev.secondsLeft - 1 };
+      });
+    }, 1000);
+  };
+
   const handleVoiceToggle = async (value: boolean) => {
     setVoiceEnabled(value);
-
     if (value) {
       const ok = await voiceTriggerEngine.startListening({
-        sensitivity,
+        sensitivity: voiceSensitivity,
         onStateChange: (state, transcript, level) => {
           setVoiceState(state);
           if (transcript !== undefined) setLiveTranscript(transcript);
           if (typeof level === "number") setAudioLevel(level);
         },
-        onKeywordDetected: (keyword) => {
+        onKeywordDetected: (phrase) => {
           setVoiceEnabled(false);
-          void handleTriggerSensorSOS("voice_keyword", keyword);
-        }
+          openVoiceConfirmWindow(phrase);
+        },
       });
-
-      if (!ok) {
-        setVoiceEnabled(false);
-      }
+      if (!ok) setVoiceEnabled(false);
     } else {
       await voiceTriggerEngine.stopListening();
       setVoiceState("idle");
@@ -95,16 +136,9 @@ export default function TriggersScreen() {
     }
   };
 
-  const handleTriggerSensorSOS = async (
-    trigger: "voice_keyword" | "shake",
-    keyword: string
-  ) => {
-    if (isVoiceFiringRef.current) {
-      console.warn("[VoiceSOS] Alert dispatch already in flight; ignoring repeat trigger.");
-      return;
-    }
-    isVoiceFiringRef.current = true;
-
+  const dispatchSensorSOS = async (trigger: "voice_keyword" | "shake", phrase: string) => {
+    if (isFiringRef.current) return;
+    isFiringRef.current = true;
     try {
       const clientEventId = generateSecureUUID();
       let coords: { latitude: number; longitude: number; accuracy?: number | null } | undefined;
@@ -112,7 +146,7 @@ export default function TriggersScreen() {
         const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
         coords = pos.coords;
       } catch {
-        // Proceed without blocking if GPS unavailable
+        // Proceed without fabricating coordinates when GPS unavailable
       }
 
       const payload = {
@@ -127,7 +161,7 @@ export default function TriggersScreen() {
               captured_at: new Date().toISOString(),
             }
           : undefined,
-        share_location: true
+        share_location: true,
       };
 
       const res = await createIncidentAPI(payload);
@@ -135,23 +169,22 @@ export default function TriggersScreen() {
         await offlineOutbox.enqueue(payload);
       }
 
-      setSensorSosBanner(
-        `🚨 ${trigger === "shake" ? "Shake" : `Voice "${keyword.toUpperCase()}"`} SOS sent to guardians`
-      );
       const handoffMode = await getSosHandoffMode();
-      if (handoffMode !== "none") {
-        void triggerAutomaticRelationAlerts({
-          latitude: coords?.latitude,
-          longitude: coords?.longitude,
-          incidentId: res?.id || clientEventId,
-          handoffMode,
-        });
-      }
-    } catch (err) {
-      console.error("[VoiceSOS] Error dispatching voice SOS:", err);
+      const outcome = await triggerAutomaticRelationAlerts({
+        latitude: coords?.latitude,
+        longitude: coords?.longitude,
+        incidentId: res?.id || clientEventId,
+        handoffMode,
+      });
+
+      setSensorBanner(
+        `${trigger === "shake" ? "Shake" : `Voice (${phrase})`} SOS ${res ? "sent to server" : "queued offline"}. ${outcome.summary}`
+      );
+    } catch (err: any) {
+      setSensorBanner(`Sensor SOS error: ${err?.message || "unknown error"}`);
     } finally {
       setTimeout(() => {
-        isVoiceFiringRef.current = false;
+        isFiringRef.current = false;
       }, 3000);
     }
   };
@@ -159,247 +192,477 @@ export default function TriggersScreen() {
   const toggleSiren = async () => {
     try {
       if (sirenPlaying) {
-        if (soundRef.current) {
-          await soundRef.current.stopAsync();
-        }
+        if (soundRef.current) await soundRef.current.stopAsync();
         setSirenPlaying(false);
       } else {
-        const { sound } = await Audio.Sound.createAsync(
-          require("../../assets/siren.wav")
-        );
+        const { sound } = await Audio.Sound.createAsync(require("../../assets/siren.wav"));
         soundRef.current = sound;
         await sound.setIsLoopingAsync(true);
         await sound.playAsync();
         setSirenPlaying(true);
       }
-    } catch (e) {
-      Alert.alert("Siren", "Playing alert siren audio");
+    } catch {
+      Alert.alert("Siren unavailable", "Could not play siren audio.");
     }
   };
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.stepBadge}>STEP 2 - SAFETY SENSORS & TRIGGERS</Text>
+      <Text style={styles.title}>Safety sensors and triggers</Text>
+      <Text style={styles.sub}>
+        Configure shake gesture detection, voice phrase confirmation, and emergency helplines.
+      </Text>
 
-      <Text style={styles.title}>Safety Sensors & Triggers ⚡</Text>
-      <Text style={styles.sub}>Configure gesture detection, voice commands, and emergency triggers.</Text>
+      {sensorBanner ? (
+        <View style={styles.bannerCard} accessibilityLiveRegion="polite">
+          <Ionicons name="information-circle-outline" size={18} color={Colors.warning} />
+          <Text style={styles.bannerText}>{sensorBanner}</Text>
+        </View>
+      ) : null}
 
-      {/* Shake Alert */}
+      {/* Shake Alert Card */}
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
           <View style={styles.titleGroup}>
-            <Text style={styles.cardIcon}>📱</Text>
+            <Ionicons name="phone-portrait-outline" size={24} color={Colors.primary} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle}>Shake Alert (3-Axis X/Y/Z)</Text>
-              <Text style={styles.cardSub}>Rapid shake in X, Y, or Z triggers SOS countdown</Text>
+              <Text style={styles.cardTitle}>Shake alert (3-axis)</Text>
+              <Text style={styles.cardSub}>Rapid movement in X, Y, or Z arms SOS countdown</Text>
             </View>
           </View>
           <Switch
             value={shakeEnabled}
             onValueChange={setShakeEnabled}
-            trackColor={{ false: "#374151", true: "#be185d" }}
-            thumbColor={shakeEnabled ? "#fef2f2" : "#9ca3af"}
+            trackColor={{ false: Colors.border, true: Colors.primary }}
+            thumbColor={Colors.textPrimary}
+            accessibilityLabel="Toggle shake alert"
           />
         </View>
 
-        <View style={styles.sensitivityRow}>
-          <Text style={styles.sensitivityLabel}>Shake Sensitivity:</Text>
+        <View style={styles.segRow}>
+          <Text style={styles.segLabel}>Sensitivity</Text>
           <TouchableOpacity
             onPress={() => setShakeSensitivity("normal")}
-            style={[styles.sensBtn, shakeSensitivity === "normal" && styles.sensBtnActive]}
+            style={[styles.segBtn, shakeSensitivity === "normal" && styles.segBtnActive]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: shakeSensitivity === "normal" }}
+            accessibilityLabel="Normal shake sensitivity"
           >
-            <Text style={styles.sensBtnText}>Normal</Text>
+            <Text style={[styles.segText, shakeSensitivity === "normal" && styles.segTextActive]}>
+              Normal
+            </Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => setShakeSensitivity("high")}
-            style={[styles.sensBtn, shakeSensitivity === "high" && styles.sensBtnActive]}
+            style={[styles.segBtn, shakeSensitivity === "high" && styles.segBtnActive]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: shakeSensitivity === "high" }}
+            accessibilityLabel="High shake sensitivity"
           >
-            <Text style={styles.sensBtnText}>High (Easy)</Text>
+            <Text style={[styles.segText, shakeSensitivity === "high" && styles.segTextActive]}>
+              High (easy)
+            </Text>
           </TouchableOpacity>
         </View>
 
-        <View style={styles.accelTelemetryBox}>
-          <Text style={styles.accelTelemetryText}>
-            {accelSample
-              ? `X: ${accelSample.x.toFixed(2)}g  Y: ${accelSample.y.toFixed(2)}g  Z: ${accelSample.z.toFixed(2)}g  |  Net: ${accelSample.linearG.toFixed(2)}g`
-              : "Sensor initializing — move phone in X, Y, or Z..."}
+        {/* Live X/Y/Z telemetry bars */}
+        <View style={styles.telemetryBox}>
+          <Text style={styles.telemetryHeader}>
+            Live 3-axis accelerometer {accelSample ? `(net ${accelSample.linearG.toFixed(2)} g)` : "(waiting...)"}
           </Text>
+          <AxisBar axis="X" value={accelSample?.x ?? 0} />
+          <AxisBar axis="Y" value={accelSample?.y ?? 0} />
+          <AxisBar axis="Z" value={accelSample?.z ?? 0} />
         </View>
-
-        {sensorSosBanner && (
-          <View style={styles.stateBannerDetected}>
-            <Text style={styles.stateTitleDetected}>{sensorSosBanner}</Text>
-          </View>
-        )}
       </View>
 
-      {/* Voice Trigger Card */}
+      {/* Voice Distress Trigger Card */}
       <View style={styles.card}>
         <View style={styles.cardHeaderRow}>
           <View style={styles.titleGroup}>
-            <Text style={styles.cardIcon}>🗣️</Text>
+            <Ionicons name="mic-outline" size={24} color={Colors.primary} />
             <View style={{ flex: 1 }}>
-              <Text style={styles.cardTitle}>Voice Trigger ("Help" / "Bachao")</Text>
-              <Text style={styles.cardSub}>Keyword voice recognition engine</Text>
+              <Text style={styles.cardTitle}>Voice distress trigger</Text>
+              <Text style={styles.cardSub}>
+                Uses phrases like &ldquo;Bachao&rdquo; or &ldquo;Save me&rdquo; with a 5s cancel window
+              </Text>
             </View>
           </View>
           <Switch
             value={voiceEnabled}
-            onValueChange={handleVoiceToggle}
-            trackColor={{ false: "#374151", true: "#be185d" }}
-            thumbColor={voiceEnabled ? "#fef2f2" : "#9ca3af"}
+            onValueChange={(v) => void handleVoiceToggle(v)}
+            trackColor={{ false: Colors.border, true: Colors.primary }}
+            thumbColor={Colors.textPrimary}
+            accessibilityLabel="Toggle voice distress trigger"
           />
         </View>
 
-        <View style={styles.sensitivityRow}>
-          <Text style={styles.sensitivityLabel}>Sensitivity:</Text>
+        <View style={styles.batteryNote}>
+          <Ionicons name="battery-half-outline" size={16} color={Colors.warning} />
+          <Text style={styles.batteryNoteText}>
+            Continuous microphone listening increases battery use and requires the app open.
+          </Text>
+        </View>
+
+        <View style={styles.segRow}>
+          <Text style={styles.segLabel}>Sensitivity</Text>
           <TouchableOpacity
-            onPress={() => setSensitivity("normal")}
-            style={[styles.sensBtn, sensitivity === "normal" && styles.sensBtnActive]}
+            onPress={() => setVoiceSensitivity("normal")}
+            style={[styles.segBtn, voiceSensitivity === "normal" && styles.segBtnActive]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: voiceSensitivity === "normal" }}
+            accessibilityLabel="Normal voice sensitivity"
           >
-            <Text style={styles.sensBtnText}>Normal (Shout)</Text>
+            <Text style={[styles.segText, voiceSensitivity === "normal" && styles.segTextActive]}>
+              Normal
+            </Text>
           </TouchableOpacity>
           <TouchableOpacity
-            onPress={() => setSensitivity("high")}
-            style={[styles.sensBtn, sensitivity === "high" && styles.sensBtnActive]}
+            onPress={() => setVoiceSensitivity("high")}
+            style={[styles.segBtn, voiceSensitivity === "high" && styles.segBtnActive]}
+            accessibilityRole="button"
+            accessibilityState={{ selected: voiceSensitivity === "high" }}
+            accessibilityLabel="High voice sensitivity"
           >
-            <Text style={styles.sensBtnText}>High (Sensitive)</Text>
+            <Text style={[styles.segText, voiceSensitivity === "high" && styles.segTextActive]}>
+              High
+            </Text>
           </TouchableOpacity>
         </View>
 
-        {/* UI State Readouts */}
-        {voiceState === "listening" && (
-          <View style={styles.stateBannerListening}>
-            <Text style={styles.stateTitleListening}>
+        {voiceState === "listening" ? (
+          <View style={styles.listeningBox}>
+            <Text style={styles.listeningTitle}>
               {voiceTriggerEngine.getEngineMode() === "speech_recognition"
-                ? '🎙️ Listening for "Help" or "Bachao"...'
-                : "🎙️ Android Voice Distress Mic Active"}
+                ? 'Listening for "Bachao", "Save me", or "Emergency SOS"'
+                : "Microphone active — sustained shout arms 5s confirm"}
             </Text>
             <View style={styles.meterTrack}>
               <View style={[styles.meterFill, { width: `${Math.max(4, audioLevel)}%` }]} />
             </View>
-            {liveTranscript ? (
-              <Text style={styles.transcriptText}>{liveTranscript}</Text>
-            ) : (
-              <Text style={styles.transcriptSub}>Speak or shout clearly near device microphone</Text>
-            )}
+            {liveTranscript ? <Text style={styles.listeningSub}>{liveTranscript}</Text> : null}
           </View>
-        )}
+        ) : null}
 
-        {voiceState === "detected" && (
-          <View style={styles.stateBannerDetected}>
-            <Text style={styles.stateTitleDetected}>🚨 VOICE DISTRESS DETECTED!</Text>
-            <Text style={styles.stateSubDetected}>Triggering emergency voice SOS alert...</Text>
+        {voiceState === "permission_denied" ? (
+          <View style={styles.bannerCard}>
+            <Ionicons name="mic-off-outline" size={18} color={Colors.warning} />
+            <Text style={styles.bannerText}>
+              Microphone permission denied. Enable it in Android app settings.
+            </Text>
           </View>
-        )}
-
-        {voiceState === "permission_denied" && (
-          <View style={styles.stateBannerDenied}>
-            <Text style={styles.stateTitleDenied}>⚠️ Microphone Permission Denied</Text>
-            <Text style={styles.stateSubDenied}>Please enable microphone permission in device settings.</Text>
-          </View>
-        )}
-
-        <View style={[styles.manualVoiceRow, { marginTop: 12 }]}>
-          <TouchableOpacity
-            onPress={() => void handleTriggerSensorSOS("voice_keyword", "help")}
-            style={[styles.manualVoiceSimBtn, { flex: 1 }]}
-          >
-            <Text style={styles.manualVoiceSimText}>Quick Trigger "Help" 🗣️</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => void handleTriggerSensorSOS("voice_keyword", "bachao")}
-            style={[styles.manualVoiceSimBtn, { flex: 1, backgroundColor: "#9d174d" }]}
-          >
-            <Text style={styles.manualVoiceSimText}>Quick Trigger "Bachao" 🗣️</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Siren Sound Test */}
-      <View style={styles.card}>
-        <View style={styles.titleGroup}>
-          <Text style={styles.cardIcon}>📢</Text>
-          <View>
-            <Text style={styles.cardTitle}>Siren Audio Horn</Text>
-            <Text style={styles.cardSub}>Loud deterrent alarm audio trigger</Text>
-          </View>
-        </View>
+        ) : null}
 
         <TouchableOpacity
-          onPress={toggleSiren}
-          style={[styles.sirenBtn, sirenPlaying && styles.sirenBtnActive]}
+          onPress={() => openVoiceConfirmWindow("test phrase")}
+          style={styles.testConfirmBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Test voice confirmation countdown"
         >
-          <Text style={styles.sirenBtnText}>
-            {sirenPlaying ? "🔊 Stop Siren Alarm" : "📢 Test Play Loud Siren"}
+          <Ionicons name="timer-outline" size={18} color={Colors.textPrimary} />
+          <Text style={styles.testConfirmText}>Test 5s voice confirm window (no SMS until countdown finishes)</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Siren Card */}
+      <View style={styles.card}>
+        <View style={styles.titleGroup}>
+          <Ionicons name="volume-high-outline" size={24} color={Colors.primary} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.cardTitle}>Siren alarm</Text>
+            <Text style={styles.cardSub}>Loud deterrent tone from phone speaker</Text>
+          </View>
+        </View>
+        <TouchableOpacity
+          onPress={() => void toggleSiren()}
+          style={[styles.sirenBtn, sirenPlaying && styles.sirenBtnActive]}
+          accessibilityRole="button"
+          accessibilityLabel={sirenPlaying ? "Stop siren alarm" : "Test loud siren"}
+        >
+          <Ionicons
+            name={sirenPlaying ? "stop-circle-outline" : "volume-high-outline"}
+            size={20}
+            color={sirenPlaying ? Colors.textOnEmergency : Colors.textOnPrimary}
+          />
+          <Text style={[styles.sirenText, sirenPlaying && { color: Colors.textOnEmergency }]}>
+            {sirenPlaying ? "Stop siren alarm" : "Test loud siren"}
           </Text>
         </TouchableOpacity>
       </View>
 
-      {/* Helpline Dialers */}
-      <View style={styles.dialerSection}>
-        <Text style={styles.dialerTitle}>Emergency Helpline Hand-offs</Text>
-        <View style={styles.dialerGrid}>
-          <TouchableOpacity onPress={() => Linking.openURL("tel:112")} style={styles.dialerPill}>
-            <Text style={styles.dialerPillText}>📞 112 Emergency</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => Linking.openURL("tel:1091")} style={styles.dialerPill}>
-            <Text style={styles.dialerPillText}>📞 1091 Women</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => Linking.openURL("tel:1930")} style={styles.dialerPill}>
-            <Text style={styles.dialerPillText}>📞 1930 Cyber</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => Linking.openURL("tel:1098")} style={styles.dialerPill}>
-            <Text style={styles.dialerPillText}>📞 1098 Child</Text>
-          </TouchableOpacity>
+      {/* Emergency Helplines (explicitly labeled as opening dialer) */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Emergency helplines (opens dialer)</Text>
+        <View style={styles.helplineGrid}>
+          {HELPLINES.map((line) => (
+            <TouchableOpacity
+              key={line.number}
+              onPress={() => void Linking.openURL(`tel:${line.number}`)}
+              style={styles.helplineBtn}
+              accessibilityRole="button"
+              accessibilityLabel={`Call ${line.number} ${line.label}. Opens phone dialer`}
+            >
+              <Ionicons name={line.icon} size={18} color={Colors.primary} />
+              <Text style={styles.helplineText}>
+                {line.number} {line.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
         </View>
       </View>
+
+      {/* Voice Confirm Modal */}
+      <Modal visible={Boolean(pendingVoiceConfirm)} transparent animationType="fade">
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Ionicons name="mic" size={34} color={Colors.warning} />
+            <Text style={styles.modalTitle}>Distress sound detected</Text>
+            <Text style={styles.modalSub}>
+              Matched &ldquo;{pendingVoiceConfirm?.phrase}&rdquo;. Sending SOS in{" "}
+              {pendingVoiceConfirm?.secondsLeft ?? 0}s unless you cancel.
+            </Text>
+            <View style={styles.modalBtns}>
+              <TouchableOpacity
+                onPress={cancelVoiceConfirm}
+                style={styles.modalCancelBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel voice triggered SOS"
+              >
+                <Text style={styles.modalCancelText}>Cancel — I am okay</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  const phrase = pendingVoiceConfirm?.phrase || "voice";
+                  if (confirmTimerRef.current) clearInterval(confirmTimerRef.current);
+                  setPendingVoiceConfirm(null);
+                  void dispatchSensorSOS("voice_keyword", phrase);
+                }}
+                style={styles.modalSendBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Confirm and send SOS now"
+              >
+                <Text style={styles.modalSendText}>Send SOS now</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }
 
+const AxisBar: React.FC<{ axis: string; value: number }> = ({ axis, value }) => {
+  const pct = Math.min(100, Math.round((Math.abs(value) / 2.5) * 100));
+  return (
+    <View style={styles.axisRow}>
+      <Text style={styles.axisLabel}>{axis}</Text>
+      <View style={styles.axisTrack}>
+        <View style={[styles.axisFill, { width: `${Math.max(2, pct)}%` }]} />
+      </View>
+      <Text style={styles.axisVal}>{`${value >= 0 ? "+" : ""}${value.toFixed(2)} g`}</Text>
+    </View>
+  );
+};
+
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#080d1a" },
-  content: { paddingHorizontal: 16, paddingTop: 54, paddingBottom: 40 },
-  stepBadge: { color: "#ec4899", fontSize: 11, fontWeight: "900", letterSpacing: 0.5, marginBottom: 4 },
-  title: { color: "#FFFFFF", fontSize: 26, fontWeight: "900", marginBottom: 4 },
-  sub: { color: "#94a3b8", fontSize: 13, marginBottom: 20 },
-  card: { backgroundColor: "#0d1527", borderWidth: 1, borderColor: "#1e293b", padding: 18, borderRadius: 20, marginBottom: 14 },
-  cardHeaderRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  titleGroup: { flexDirection: "row", alignItems: "center", gap: 12, flex: 1 },
-  cardIcon: { fontSize: 24 },
-  cardTitle: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
-  cardSub: { color: "#94a3b8", fontSize: 12, marginTop: 2 },
-  stateBannerListening: { marginTop: 14, backgroundColor: "#064e3b", borderWidth: 1, borderColor: "#34d399", padding: 12, borderRadius: 12 },
-  stateTitleListening: { color: "#d1fae5", fontWeight: "800", fontSize: 13 },
-  sensitivityRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 12 },
-  sensitivityLabel: { color: "#94a3b8", fontSize: 12, fontWeight: "700" },
-  sensBtn: { backgroundColor: "#1e293b", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: "#334155" },
-  sensBtnActive: { backgroundColor: "#9d174d", borderColor: "#ec4899" },
-  sensBtnText: { color: "#f8fafc", fontSize: 11, fontWeight: "700" },
-  meterTrack: { height: 8, backgroundColor: "#022c22", borderRadius: 4, overflow: "hidden", marginTop: 8, marginBottom: 6 },
-  meterFill: { height: "100%", backgroundColor: "#34d399", borderRadius: 4 },
-  transcriptText: { color: "#a7f3d0", fontSize: 12, marginTop: 4, fontStyle: "italic" },
-  transcriptSub: { color: "#a7f3d0", fontSize: 11, marginTop: 2 },
-  stateBannerDetected: { marginTop: 14, backgroundColor: "#450a0a", borderWidth: 1, borderColor: "#dc2626", padding: 12, borderRadius: 12 },
-  stateTitleDetected: { color: "#fef2f2", fontWeight: "900", fontSize: 14 },
-  stateSubDetected: { color: "#fecaca", fontSize: 12, marginTop: 2 },
-  stateBannerDenied: { marginTop: 14, backgroundColor: "#451a03", borderWidth: 1, borderColor: "#d97706", padding: 12, borderRadius: 12 },
-  stateTitleDenied: { color: "#fef3c7", fontWeight: "800", fontSize: 13 },
-  stateSubDenied: { color: "#fde68a", fontSize: 12, marginTop: 2 },
-  stateBannerUnavailable: { marginTop: 14, backgroundColor: "#1e293b", borderWidth: 1, borderColor: "#334155", padding: 12, borderRadius: 12 },
-  stateTitleUnavailable: { color: "#cbd5e1", fontWeight: "700", fontSize: 12, marginBottom: 8 },
-  accelTelemetryBox: { marginTop: 12, backgroundColor: "#090e1d", borderWidth: 1, borderColor: "#1e293b", borderRadius: 10, paddingVertical: 8, paddingHorizontal: 10 },
-  accelTelemetryText: { color: "#38bdf8", fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  manualVoiceRow: { flexDirection: "row", gap: 10 },
-  manualVoiceSimBtn: { backgroundColor: "#be185d", paddingVertical: 10, borderRadius: 10, alignItems: "center" },
-  manualVoiceSimText: { color: "#FFFFFF", fontWeight: "800", fontSize: 13 },
-  sirenBtn: { backgroundColor: "#be185d", paddingVertical: 14, borderRadius: 14, alignItems: "center", marginTop: 14 },
-  sirenBtnActive: { backgroundColor: "#ef4444" },
-  sirenBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 14 },
-  dialerSection: { marginTop: 14 },
-  dialerTitle: { color: "#ec4899", fontSize: 12, fontWeight: "800", textTransform: "uppercase", marginBottom: 12 },
-  dialerGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  dialerPill: { backgroundColor: "#0d1527", borderWidth: 1, borderColor: "#1e293b", paddingVertical: 12, paddingHorizontal: 16, borderRadius: 14 },
-  dialerPillText: { color: "#FFFFFF", fontSize: 13, fontWeight: "700" }
+  container: { flex: 1, backgroundColor: Colors.background },
+  content: {
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 52,
+    paddingBottom: Spacing.xxl,
+    gap: Spacing.lg,
+  },
+  title: {
+    color: Colors.textPrimary,
+    fontSize: 24,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  sub: { color: Colors.textSecondary, fontSize: 13, lineHeight: 18 },
+  bannerCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.sm,
+    backgroundColor: Colors.warningSoft,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+  },
+  bannerText: { color: Colors.textPrimary, fontSize: 12, flex: 1 },
+  card: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.panel,
+    padding: Spacing.lg,
+    gap: Spacing.md,
+  },
+  cardHeaderRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: Spacing.sm,
+  },
+  titleGroup: { flexDirection: "row", alignItems: "center", gap: Spacing.md, flex: 1 },
+  cardTitle: {
+    color: Colors.textPrimary,
+    fontSize: 15,
+    fontWeight: "700",
+    fontFamily: FontFamily.heading,
+  },
+  cardSub: { color: Colors.textSecondary, fontSize: 12, marginTop: 2 },
+  segRow: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
+  segLabel: { color: Colors.textSecondary, fontSize: 12, fontWeight: "700" },
+  segBtn: {
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    justifyContent: "center",
+  },
+  segBtnActive: { backgroundColor: Colors.primary, borderColor: Colors.primary },
+  segText: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700" },
+  segTextActive: { color: Colors.textOnPrimary },
+  telemetryBox: {
+    backgroundColor: Colors.backgroundDeep,
+    borderRadius: Radii.control,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+  },
+  telemetryHeader: { color: Colors.primary, fontSize: 12, fontWeight: "700" },
+  axisRow: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
+  axisLabel: { color: Colors.textPrimary, fontSize: 12, fontWeight: "800", width: 16 },
+  axisTrack: {
+    flex: 1,
+    height: 10,
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: 5,
+    overflow: "hidden",
+  },
+  axisFill: { height: "100%", backgroundColor: Colors.primary, borderRadius: 5 },
+  axisVal: {
+    color: Colors.textSecondary,
+    fontSize: 12,
+    width: 64,
+    textAlign: "right",
+    fontFamily: FontFamily.mono,
+  },
+  batteryNote: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+    backgroundColor: Colors.backgroundDeep,
+    padding: Spacing.sm,
+    borderRadius: Radii.control,
+  },
+  batteryNoteText: { color: Colors.textSecondary, fontSize: 12, flex: 1 },
+  listeningBox: {
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    borderRadius: Radii.control,
+    padding: Spacing.md,
+    gap: Spacing.xs,
+  },
+  listeningTitle: { color: Colors.primary, fontSize: 12, fontWeight: "700" },
+  listeningSub: { color: Colors.textPrimary, fontSize: 12 },
+  meterTrack: {
+    height: 8,
+    backgroundColor: Colors.backgroundDeep,
+    borderRadius: 4,
+    overflow: "hidden",
+  },
+  meterFill: { height: "100%", backgroundColor: Colors.primary },
+  testConfirmBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+  },
+  testConfirmText: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700", flex: 1 },
+  sirenBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.sm,
+  },
+  sirenBtnActive: { backgroundColor: Colors.emergency },
+  sirenText: { color: Colors.textOnPrimary, fontSize: 14, fontWeight: "800" },
+  helplineGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
+  helplineBtn: {
+    width: "48.6%",
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  helplineText: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700" },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: Colors.overlay,
+    alignItems: "center",
+    justifyContent: "center",
+    padding: Spacing.lg,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: Radii.modal,
+    borderWidth: 2,
+    borderColor: Colors.warningBorder,
+    padding: Spacing.xl,
+    alignItems: "center",
+    gap: Spacing.md,
+  },
+  modalTitle: {
+    color: Colors.textPrimary,
+    fontSize: 20,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  modalSub: { color: Colors.textSecondary, fontSize: 14, textAlign: "center", lineHeight: 20 },
+  modalBtns: { flexDirection: "row", gap: Spacing.sm, width: "100%" },
+  modalCancelBtn: {
+    flex: 1,
+    minHeight: TouchTarget.large,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.sm,
+  },
+  modalCancelText: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700", textAlign: "center" },
+  modalSendBtn: {
+    flex: 1,
+    minHeight: TouchTarget.large,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.emergency,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.sm,
+  },
+  modalSendText: { color: Colors.textOnEmergency, fontSize: 13, fontWeight: "800" },
 });

@@ -1,24 +1,59 @@
-import { Platform } from "react-native";
+import { API_BASE_URL } from "../config/app-config";
 import { getAccessToken } from "./auth";
-
-const getApiBaseUrl = (): string => {
-  const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
-  if (envUrl) {
-    return envUrl;
-  }
-  if (Platform.OS === "android") {
-    console.warn(
-      "[Citizen Safety API] Notice: EXPO_PUBLIC_API_URL is not configured. Defaulting to Android emulator alias (http://10.0.2.2:8000/api/v1). " +
-      "If running on a physical Android device, requests to 10.0.2.2 will time out. Set EXPO_PUBLIC_API_URL in .env to your PC's LAN IP (e.g. http://192.168.x.x:8000/api/v1) or deployed backend URL."
-    );
-    return "http://10.0.2.2:8000/api/v1";
-  }
-  return "http://localhost:8000/api/v1";
-};
-
-const API_BASE_URL = getApiBaseUrl();
+import { sosDiagnostics } from "./sos-diagnostics";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 25000;
+
+export interface ApiResult<T> {
+  ok: boolean;
+  status: number;
+  data?: T;
+  error?: string;
+}
+
+export async function checkBackendHealthAPI(): Promise<{
+  reachable: boolean;
+  status: number;
+  latencyMs: number;
+  url: string;
+  message?: string;
+  error?: string;
+}> {
+  const url = `${API_BASE_URL}/health/live`;
+  const start = Date.now();
+  try {
+    const res = await fetchWithTimeout(url, { method: "GET" }, 10000);
+    const latencyMs = Date.now() - start;
+    const body = await res.json().catch(() => ({}));
+    const health = {
+      reachable: res.ok,
+      status: res.status,
+      latencyMs,
+      url,
+      message: body?.message || body?.status,
+      error: res.ok ? undefined : `HTTP ${res.status}`,
+    };
+    sosDiagnostics.update(
+      { lastBackendHealth: { checkedAt: new Date().toISOString(), ...health } },
+      true
+    );
+    return health;
+  } catch (err: any) {
+    const latencyMs = Date.now() - start;
+    const health = {
+      reachable: false,
+      status: 0,
+      latencyMs,
+      url,
+      error: err?.message || "Network unreachable",
+    };
+    sosDiagnostics.update(
+      { lastBackendHealth: { checkedAt: new Date().toISOString(), ...health } },
+      true
+    );
+    return health;
+  }
+}
 
 /**
  * Fetch wrapper with AbortController timeout to prevent infinite UI loading hangs
@@ -178,31 +213,60 @@ export async function fetchGuardiansAPI() {
   }
 }
 
-export async function createGuardianInviteAPI(
+export async function createGuardianInviteDetailedAPI(
   displayName: string = "Trusted Guardian",
-  phoneNumber: string = "+919876543210",
+  phoneNumber: string = "",
   priority: number = 1
-) {
+): Promise<ApiResult<{ token?: string; invite_url?: string }>> {
   try {
     const authHeader = await getAuthHeader();
-    if (!authHeader.Authorization) return null;
+    if (!authHeader.Authorization) {
+      return { ok: false, status: 401, error: "Sign in with a verified account first." };
+    }
+    if (authHeader.Authorization.includes("mock-demo-access-token")) {
+      return {
+        ok: false,
+        status: 401,
+        error: "Demo session cannot create server invites. Sign in with a real account.",
+      };
+    }
     const res = await fetchWithTimeout(`${API_BASE_URL}/guardians/invites`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...authHeader
+        ...authHeader,
       },
       body: JSON.stringify({
         display_name: displayName.trim() || "Trusted Guardian",
-        phone_number: phoneNumber.trim() || "+919876543210",
+        phone_number: phoneNumber.trim(),
         priority,
-      })
+      }),
     });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch (err) {
-    return null;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        error: body?.detail || `Server returned HTTP ${res.status}`,
+      };
+    }
+    return { ok: true, status: res.status, data: body };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      error: err?.message || "Could not reach backend server.",
+    };
   }
+}
+
+export async function createGuardianInviteAPI(
+  displayName: string = "Trusted Guardian",
+  phoneNumber: string = "",
+  priority: number = 1
+) {
+  const res = await createGuardianInviteDetailedAPI(displayName, phoneNumber, priority);
+  return res.ok ? res.data ?? null : null;
 }
 
 export async function acceptGuardianInviteAPI(token: string): Promise<{ ok: boolean; error?: string; data?: any }> {
@@ -401,17 +465,42 @@ export async function checkInJourneyAPI(id: string) {
 }
 
 export async function fetchIncidentsHistoryAPI(): Promise<IncidentResponse[]> {
+  const res = await fetchIncidentsHistoryDetailedAPI();
+  return res.data ?? [];
+}
+
+export async function fetchIncidentsHistoryDetailedAPI(): Promise<ApiResult<IncidentResponse[]>> {
   try {
     const authHeader = await getAuthHeader();
+    if (!authHeader.Authorization) {
+      return { ok: false, status: 401, data: [], error: "Not signed in." };
+    }
+    if (authHeader.Authorization.includes("mock-demo-access-token")) {
+      return {
+        ok: false,
+        status: 401,
+        data: [],
+        error: "Demo session — backend incident log disabled.",
+      };
+    }
     const res = await fetchWithTimeout(`${API_BASE_URL}/incidents`, {
-      headers: { ...authHeader }
+      headers: { ...authHeader },
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      return {
+        ok: false,
+        status: res.status,
+        data: [],
+        error: body?.detail || `Backend returned HTTP ${res.status}`,
+      };
+    }
     const data = await res.json();
-    return Array.isArray(data) ? data : (Array.isArray(data?.items) ? data.items : []);
-  } catch (err) {
+    const list = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
+    return { ok: true, status: res.status, data: list };
+  } catch (err: any) {
     console.warn("[API] fetchIncidentsHistoryAPI request failed:", err);
-    return [];
+    return { ok: false, status: 0, data: [], error: err?.message || "Network error reaching backend." };
   }
 }
 

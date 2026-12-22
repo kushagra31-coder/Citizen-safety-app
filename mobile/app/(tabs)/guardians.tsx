@@ -1,36 +1,56 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
-  View,
-  Text,
-  TouchableOpacity,
+  ActivityIndicator,
+  Alert,
+  Linking,
+  Modal,
   ScrollView,
   StyleSheet,
-  Alert,
-  ActivityIndicator,
+  Text,
   TextInput,
-  Modal,
+  TouchableOpacity,
+  View,
 } from "react-native";
-import { fetchGuardiansAPI, createGuardianInviteAPI, acceptGuardianInviteAPI } from "../../src/services/api";
+import { Ionicons } from "@expo/vector-icons";
 import {
-  emergencyContactsService,
+  acceptGuardianInviteAPI,
+  createGuardianInviteDetailedAPI,
+  fetchGuardiansAPI,
+} from "../../src/services/api";
+import {
   EmergencyContact,
-  sendWhatsAppToPhone,
+  callPhoneNumber,
+  emergencyContactsService,
+  maskPhoneNumber,
+  resolveAndSyncHandoffMode,
   sendSMSToPhones,
+  sendWhatsAppToPhone,
 } from "../../src/services/emergency-contacts";
+import { requestDirectSosPermissions } from "../../src/services/direct-sos";
+import {
+  sosDiagnostics,
+  SosDiagnosticsSnapshot,
+} from "../../src/services/sos-diagnostics";
+import { useAuth } from "../../src/context/AuthContext";
+import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
 export default function GuardiansScreen() {
+  const { isDemoSession } = useAuth();
   const [contacts, setContacts] = useState<EmergencyContact[]>([]);
+  const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
+  const [diag, setDiag] = useState<SosDiagnosticsSnapshot>(sosDiagnostics.getSnapshot());
   const [inviteUrl, setInviteUrl] = useState<string | null>(null);
+  const [inviteError, setInviteError] = useState<string | null>(null);
   const [acceptTokenInput, setAcceptTokenInput] = useState("");
   const [acceptingInvite, setAcceptingInvite] = useState(false);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Add / Edit Contact Modal state
   const [modalVisible, setModalVisible] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nameInput, setNameInput] = useState("");
   const [phoneInput, setPhoneInput] = useState("");
-  const [relationInput, setRelationInput] = useState("");
+  const [relationInput, setRelationInput] = useState("Emergency Contact");
 
   const loadGuardians = async () => {
     setIsLoading(true);
@@ -38,28 +58,30 @@ export default function GuardiansScreen() {
       const localList = await emergencyContactsService.getContacts();
       setContacts(localList);
 
-      // Also sync any accepted backend guardians without overwriting user-saved phone contacts
-      const remoteList = await fetchGuardiansAPI();
-      if (Array.isArray(remoteList) && remoteList.length > 0) {
-        const merged = [...localList];
-        for (const r of remoteList) {
-          const rPhone = r.phone || r.phone_number || "";
-          const exists = merged.some(
-            (c) =>
-              c.id === r.id ||
-              (rPhone && c.phone.replace(/\D/g, "").endsWith(rPhone.replace(/\D/g, "").slice(-10)))
-          );
-          if (!exists && (r.display_name || r.guardian_name)) {
-            merged.push({
-              id: r.id,
-              name: r.display_name || r.guardian_name,
-              phone: rPhone || "Linked Account",
-              relation: "App Guardian",
-              status: "Consented",
-            });
+      if (!isDemoSession) {
+        const remoteList = await fetchGuardiansAPI();
+        if (Array.isArray(remoteList) && remoteList.length > 0) {
+          const merged = [...localList];
+          for (const r of remoteList) {
+            const rPhone = r.phone || r.phone_number || "";
+            const exists = merged.some(
+              (c) =>
+                c.id === r.id ||
+                (rPhone &&
+                  c.phone.replace(/\D/g, "").endsWith(rPhone.replace(/\D/g, "").slice(-10)))
+            );
+            if (!exists && (r.display_name || r.guardian_name)) {
+              merged.push({
+                id: String(r.id),
+                name: r.display_name || r.guardian_name,
+                phone: rPhone || "Linked account",
+                relation: "Emergency Contact",
+                status: "Consented",
+              });
+            }
           }
+          setContacts(merged);
         }
-        setContacts(merged);
       }
     } finally {
       setIsLoading(false);
@@ -67,16 +89,20 @@ export default function GuardiansScreen() {
   };
 
   useEffect(() => {
-    const unsubscribe = emergencyContactsService.subscribe(setContacts);
-    loadGuardians();
-    return unsubscribe;
-  }, []);
+    const unsubContacts = emergencyContactsService.subscribe(setContacts);
+    const unsubDiag = sosDiagnostics.subscribe(setDiag);
+    void loadGuardians();
+    return () => {
+      unsubContacts();
+      unsubDiag();
+    };
+  }, [isDemoSession]);
 
   const openAddModal = () => {
     setEditingId(null);
     setNameInput("");
     setPhoneInput("");
-    setRelationInput("");
+    setRelationInput("Emergency Contact");
     setModalVisible(true);
   };
 
@@ -84,7 +110,7 @@ export default function GuardiansScreen() {
     setEditingId(contact.id);
     setNameInput(contact.name);
     setPhoneInput(contact.phone);
-    setRelationInput(contact.relation);
+    setRelationInput(contact.relation || "Emergency Contact");
     setModalVisible(true);
   };
 
@@ -94,52 +120,54 @@ export default function GuardiansScreen() {
         const updated = await emergencyContactsService.updateContact(editingId, {
           name: nameInput,
           phone: phoneInput,
-          relation: relationInput || "Emergency Contact",
+          relation: relationInput.trim() || "Emergency Contact",
         });
         setContacts(updated);
       } else {
         const updated = await emergencyContactsService.addContact({
           name: nameInput,
           phone: phoneInput,
-          relation: relationInput || "Emergency Contact",
+          relation: relationInput.trim() || "Emergency Contact",
         });
         setContacts(updated);
       }
       setModalVisible(false);
     } catch (err: any) {
-      Alert.alert("Invalid Contact", err?.message || "Check contact name and phone number.");
+      Alert.alert("Invalid contact", err?.message || "Check contact name and phone number.");
     }
   };
 
   const handleCreateInvite = async () => {
+    setInviteError(null);
+    if (isDemoSession) {
+      setInviteError("Demo session (local only) cannot generate server invites.");
+      return;
+    }
     const targetContact = contacts.find((c) => !c.isSelf) || contacts[0];
     const nextPriority = Math.max(1, contacts.filter((c) => !c.isSelf).length + 1);
-    const res = await createGuardianInviteAPI(
+    const res = await createGuardianInviteDetailedAPI(
       targetContact?.name || "Trusted Guardian",
-      targetContact?.phone || "+919876543210",
+      targetContact?.phone || "",
       nextPriority
     );
-    if (res && res.token) {
-      setInviteUrl(res.token);
-      Alert.alert(
-        "Guardian Invite Token Ready",
-        `Have your guardian sign in and paste this token in Guardians → Accept Invite:\n\n${res.token}`
-      );
-    } else if (res && res.invite_url) {
-      setInviteUrl(res.invite_url);
-      Alert.alert("Invite Link Generated", `Share with your guardian:\n${res.invite_url}`);
+    if (res.ok && (res.data?.token || res.data?.invite_url)) {
+      const value = res.data.token || res.data.invite_url || null;
+      setInviteUrl(value);
+      setActionNotice("Invite token ready. Share it with your guardian to accept.");
     } else {
-      Alert.alert(
-        "Backend Offline or Demo Mode",
-        "Sign in with a real account and ensure the backend API is reachable to generate a live guardian invite token."
-      );
+      setInviteError(res.error || "Could not create guardian invite.");
     }
   };
 
   const handleAcceptInvite = async () => {
+    setInviteError(null);
+    if (isDemoSession) {
+      setInviteError("Sign in with a verified account to accept guardian invites.");
+      return;
+    }
     const trimmed = acceptTokenInput.trim();
     if (!trimmed) {
-      Alert.alert("Invite Token Required", "Paste the guardian invite token you received.");
+      setInviteError("Paste the guardian invite token first.");
       return;
     }
     setAcceptingInvite(true);
@@ -147,10 +175,10 @@ export default function GuardiansScreen() {
       const res = await acceptGuardianInviteAPI(trimmed);
       if (res.ok) {
         setAcceptTokenInput("");
-        Alert.alert("Guardian Linked", "You are now linked as an accepted guardian for live SOS alerts.");
+        setActionNotice("Guardian linked for live SOS push alerts.");
         await loadGuardians();
       } else {
-        Alert.alert("Invite Not Accepted", res.error || "Check the token and try again.");
+        setInviteError(res.error || "Invite was not accepted.");
       }
     } finally {
       setAcceptingInvite(false);
@@ -158,7 +186,7 @@ export default function GuardiansScreen() {
   };
 
   const handleRemoveContact = (id: string, name: string) => {
-    Alert.alert("Remove Guardian", `Are you sure you want to remove ${name}?`, [
+    Alert.alert("Remove contact", `Remove ${name} from emergency contacts?`, [
       { text: "Cancel", style: "cancel" },
       {
         text: "Remove",
@@ -171,210 +199,314 @@ export default function GuardiansScreen() {
     ]);
   };
 
-  const handleTestWhatsApp = async (contact: EmergencyContact) => {
-    const msg = `🛡️ Citizen Safety Test Alert: ${contact.name}, you are registered as my trusted emergency contact.`;
-    await sendWhatsAppToPhone(contact.phone, msg);
-  };
-
   const handleTestSMS = async (contact: EmergencyContact) => {
-    const msg = `🛡️ Citizen Safety Test SMS: ${contact.name}, you are registered as my trusted emergency contact.`;
-    await sendSMSToPhones([contact.phone], msg);
+    Alert.alert(
+      "Sends a real SMS",
+      `This will send a real cellular SMS to ${contact.name} (${maskPhoneNumber(contact.phone)}). Continue?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Send real SMS",
+          onPress: async () => {
+            const msg = `Citizen Safety test alert: ${contact.name}, you are listed as an emergency contact.`;
+            const res = await sendSMSToPhones([contact.phone], msg);
+            setActionNotice(res.summary);
+          },
+        },
+      ]
+    );
   };
 
-  const handleBroadcastSMSAll = async () => {
-    const phones = contacts.map((c) => c.phone);
-    const msg = `🛡️ Citizen Safety Network Check: Confirming emergency SMS reachability for trusted contacts.`;
-    await sendSMSToPhones(phones, msg);
+  const handleTestWhatsApp = async (contact: EmergencyContact) => {
+    const msg = `Citizen Safety test alert: ${contact.name}, you are listed as an emergency contact.`;
+    const res = await sendWhatsAppToPhone(contact.phone, msg);
+    setActionNotice(res.reason);
   };
+
+  const handleCallContact = async (contact: EmergencyContact) => {
+    const res = await callPhoneNumber(contact.phone);
+    setActionNotice(res.summary);
+  };
+
+  const toggleReveal = (id: string) => {
+    setRevealedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const initials = (name: string) =>
+    name
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() || "")
+      .join("") || "G";
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Pink Step Badge */}
-      <Text style={styles.stepBadge}>STEP 3 - GUARDIAN NETWORK</Text>
-
-      <Text style={styles.title}>Trusted Guardians 🛡️</Text>
+      <Text style={styles.title}>Guardians and contacts</Text>
       <Text style={styles.sub}>
-        Real SMS & WhatsApp emergency contacts saved locally on your device.
+        Trusted contacts receive alerts when SOS triggers or when you start a Safe Journey.
       </Text>
 
-      {/* Primary Action Buttons */}
-      <View style={styles.topActionRow}>
-        <TouchableOpacity
-          onPress={openAddModal}
-          activeOpacity={0.7}
-          style={[styles.addBtn, { flex: 1 }]}
-          accessibilityRole="button"
-          accessibilityLabel="Add emergency contact phone number"
-        >
-          <Text style={styles.addBtnText}>+ Add Real Contact</Text>
-        </TouchableOpacity>
+      {/* Calm hands-free permission setup card */}
+      {diag.nativeModuleAvailable && (!diag.sendSmsGranted || !diag.callPhoneGranted) ? (
+        <View style={styles.permissionCard}>
+          <Ionicons name="shield-outline" size={20} color={Colors.warning} />
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={styles.cardTitle}>Hands-free alerts need permission</Text>
+            <Text style={styles.cardSub}>
+              Allow SMS and Phone once so SOS alerts guardians without opening the composer or dialer.
+            </Text>
+            <View style={styles.inlineRow}>
+              <TouchableOpacity
+                onPress={async () => {
+                  await requestDirectSosPermissions();
+                  await resolveAndSyncHandoffMode();
+                }}
+                style={styles.warnBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Grant SMS and phone permissions"
+              >
+                <Text style={styles.warnBtnText}>Allow now</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => void Linking.openSettings()}
+                style={styles.secondaryBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Open Android app settings"
+              >
+                <Text style={styles.secondaryBtnText}>Open settings</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      ) : null}
 
-        <TouchableOpacity
-          onPress={handleBroadcastSMSAll}
-          activeOpacity={0.7}
-          style={styles.smsAllBtn}
-        >
-          <Text style={styles.smsAllBtnText}>✉️ SMS All</Text>
-        </TouchableOpacity>
-      </View>
+      {actionNotice ? (
+        <View style={styles.noticeCard} accessibilityLiveRegion="polite">
+          <Ionicons name="information-circle-outline" size={18} color={Colors.primary} />
+          <Text style={styles.noticeText}>{actionNotice}</Text>
+        </View>
+      ) : null}
 
+      {/* Add contact button */}
       <TouchableOpacity
-        onPress={handleCreateInvite}
-        activeOpacity={0.7}
-        style={styles.inviteLinkBtn}
+        onPress={openAddModal}
+        style={styles.primaryBtn}
+        accessibilityRole="button"
+        accessibilityLabel="Add emergency contact"
       >
-        <Text style={styles.inviteLinkBtnText}>🔗 Generate Guardian App Invite Link</Text>
+        <Ionicons name="person-add-outline" size={18} color={Colors.textOnPrimary} />
+        <Text style={styles.primaryBtnText}>Add emergency contact</Text>
       </TouchableOpacity>
 
-      {inviteUrl && (
-        <View style={styles.inviteCard}>
-          <Text style={styles.inviteCardTitle}>Active Guardian Invite Token (tap & hold to copy):</Text>
-          <Text style={styles.inviteUrl} selectable>{inviteUrl}</Text>
-        </View>
-      )}
+      {/* Server Guardian Invite Card */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Linked app guardian invite</Text>
+        <Text style={styles.cardSub}>
+          {isDemoSession
+            ? "Disabled in demo mode. Sign in with a real account to generate or accept server invites."
+            : "Creates a server invite token for live FCM push notifications and guardian web acknowledgement."}
+        </Text>
 
-      <View style={styles.acceptInviteCard}>
-        <Text style={styles.acceptInviteTitle}>Accept a Guardian Invite</Text>
-        <View style={styles.acceptInviteRow}>
+        {inviteError ? (
+          <View style={styles.errorBanner}>
+            <Ionicons name="alert-circle-outline" size={16} color={Colors.warning} />
+            <Text style={styles.errorText}>{inviteError}</Text>
+          </View>
+        ) : null}
+
+        <TouchableOpacity
+          onPress={() => void handleCreateInvite()}
+          disabled={isDemoSession}
+          style={[styles.secondaryBtnFull, isDemoSession && styles.disabled]}
+          accessibilityRole="button"
+          accessibilityLabel="Generate guardian invite token"
+        >
+          <Ionicons name="link-outline" size={18} color={Colors.primary} />
+          <Text style={styles.secondaryBtnText}>Generate invite token</Text>
+        </TouchableOpacity>
+
+        {inviteUrl ? (
+          <View style={styles.inviteTokenBox}>
+            <Text style={styles.inviteLabel}>Share token (tap and hold to copy):</Text>
+            <Text style={styles.inviteValue} selectable>
+              {inviteUrl}
+            </Text>
+          </View>
+        ) : null}
+
+        <View style={styles.acceptRow}>
           <TextInput
-            style={styles.acceptInviteInput}
+            style={styles.acceptInput}
             value={acceptTokenInput}
             onChangeText={setAcceptTokenInput}
-            placeholder="Paste invite token here..."
-            placeholderTextColor="#64748b"
+            placeholder="Paste received invite token"
+            placeholderTextColor={Colors.textSecondary}
             autoCapitalize="none"
             autoCorrect={false}
+            editable={!isDemoSession}
           />
           <TouchableOpacity
-            onPress={handleAcceptInvite}
-            disabled={acceptingInvite}
-            style={styles.acceptInviteBtn}
-            activeOpacity={0.7}
+            onPress={() => void handleAcceptInvite()}
+            disabled={acceptingInvite || isDemoSession}
+            style={[styles.acceptBtn, isDemoSession && styles.disabled]}
+            accessibilityRole="button"
+            accessibilityLabel="Accept guardian invite token"
           >
-            <Text style={styles.acceptInviteBtnText}>
-              {acceptingInvite ? "..." : "Accept"}
-            </Text>
+            <Text style={styles.acceptBtnText}>{acceptingInvite ? "..." : "Accept"}</Text>
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* Active Contacts Header */}
-      <Text style={styles.sectionHeader}>ACTIVE CONTACTS ({contacts.length})</Text>
+      <Text style={styles.sectionHeader}>Saved contacts ({contacts.length})</Text>
 
-      {/* Contacts List */}
       {isLoading ? (
         <View style={styles.emptyCard}>
-          <ActivityIndicator size="small" color="#ec4899" />
-          <Text style={[styles.emptyText, { marginTop: 8 }]}>Loading guardian network...</Text>
+          <ActivityIndicator size="small" color={Colors.primary} />
+          <Text style={styles.cardSub}>Loading contacts...</Text>
         </View>
       ) : contacts.length === 0 ? (
         <View style={styles.emptyCard}>
-          <Text style={styles.emptyText}>
-            No active trusted guardians added yet. Tap "+ Add Real Contact" above.
-          </Text>
+          <Text style={styles.cardSub}>No emergency contacts saved yet.</Text>
         </View>
       ) : (
-        contacts.map((g) => (
-          <View key={g.id} style={styles.contactCard}>
-            <View style={styles.cardTopRow}>
-              <View style={styles.avatarCircle}>
-                <Text style={styles.avatarIcon}>{g.isSelf ? "📱" : "🛡️"}</Text>
+        contacts.map((g) => {
+          const revealed = Boolean(revealedIds[g.id]);
+          return (
+            <View key={g.id} style={styles.card}>
+              <View style={styles.contactTopRow}>
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>{initials(g.name)}</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.contactName}>
+                    {g.name}
+                    {g.isSelf ? " (self)" : ""}
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => toggleReveal(g.id)}
+                    style={styles.phoneToggle}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      revealed ? "Hide phone number" : "Reveal full phone number"
+                    }
+                  >
+                    <Text style={styles.contactSub}>
+                      {revealed ? g.phone : maskPhoneNumber(g.phone)} • {g.relation}
+                    </Text>
+                    <Ionicons
+                      name={revealed ? "eye-off-outline" : "eye-outline"}
+                      size={14}
+                      color={Colors.textSecondary}
+                    />
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.statusPill}>{g.status}</Text>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.contactName}>
-                  {g.name} {g.isSelf ? "(You)" : ""}
-                </Text>
-                <Text style={styles.contactSub}>
-                  {g.phone} • {g.relation}
-                </Text>
-              </View>
-              <View style={styles.consentedBadge}>
-                <Text style={styles.consentedText}>{g.status}</Text>
-              </View>
-            </View>
 
-            <View style={styles.cardActionsRow}>
-              <TouchableOpacity
-                onPress={() => handleTestWhatsApp(g)}
-                style={styles.waPill}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.pillText}>💬 WhatsApp</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => handleTestSMS(g)}
-                style={styles.smsPill}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.pillText}>✉️ SMS</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => openEditModal(g)}
-                style={styles.editPill}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.editPillText}>Edit</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => handleRemoveContact(g.id, g.name)}
-                style={styles.removePill}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.removeText}>Remove</Text>
-              </TouchableOpacity>
+              <View style={styles.actionRow}>
+                <TouchableOpacity
+                  onPress={() => void handleCallContact(g)}
+                  style={styles.actionBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Call ${g.name}`}
+                >
+                  <Ionicons name="call-outline" size={16} color={Colors.primary} />
+                  <Text style={styles.actionText}>Call</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => void handleTestWhatsApp(g)}
+                  style={styles.actionBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Open WhatsApp for ${g.name}`}
+                >
+                  <Ionicons name="logo-whatsapp" size={16} color={Colors.primary} />
+                  <Text style={styles.actionText}>WhatsApp</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => void handleTestSMS(g)}
+                  style={styles.actionBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Test alert to ${g.name}. Sends a real SMS`}
+                >
+                  <Ionicons name="chatbox-outline" size={16} color={Colors.warning} />
+                  <Text style={styles.actionText}>Real SMS</Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.manageRow}>
+                <TouchableOpacity
+                  onPress={() => openEditModal(g)}
+                  style={styles.textLinkBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Edit ${g.name}`}
+                >
+                  <Ionicons name="create-outline" size={15} color={Colors.textSecondary} />
+                  <Text style={styles.textLinkLabel}>Edit</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleRemoveContact(g.id, g.name)}
+                  style={styles.textLinkBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove ${g.name}`}
+                >
+                  <Ionicons name="trash-outline" size={15} color={Colors.emergency} />
+                  <Text style={[styles.textLinkLabel, { color: Colors.emergency }]}>Remove</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </View>
-        ))
+          );
+        })
       )}
 
       {/* Add / Edit Contact Modal */}
-      <Modal visible={modalVisible} transparent animationType="fade">
+      <Modal visible={modalVisible} transparent animationType="slide" onRequestClose={() => setModalVisible(false)}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>
-              {editingId ? "Edit Emergency Contact" : "Add Emergency Contact"}
-            </Text>
-            <Text style={styles.modalSub}>
-              Saved locally for 1-tap WhatsApp & SMS SOS broadcasting.
+              {editingId ? "Edit contact" : "Add emergency contact"}
             </Text>
 
-            <Text style={styles.inputLabel}>NAME</Text>
+            <Text style={styles.inputLabel}>Name</Text>
             <TextInput
               style={styles.input}
               value={nameInput}
               onChangeText={setNameInput}
-              placeholder="e.g. Kushagra Brother"
-              placeholderTextColor="#64748b"
+              placeholder="Full name"
+              placeholderTextColor={Colors.textSecondary}
             />
 
-            <Text style={styles.inputLabel}>PHONE NUMBER (e.g. 9302266309 or +919302266309)</Text>
+            <Text style={styles.inputLabel}>Phone number</Text>
             <TextInput
               style={styles.input}
               value={phoneInput}
               onChangeText={setPhoneInput}
-              placeholder="10-digit or +91..."
-              placeholderTextColor="#64748b"
+              placeholder="+91 98765 43210"
+              placeholderTextColor={Colors.textSecondary}
               keyboardType="phone-pad"
             />
 
-            <Text style={styles.inputLabel}>RELATION</Text>
+            <Text style={styles.inputLabel}>Relation</Text>
             <TextInput
               style={styles.input}
               value={relationInput}
               onChangeText={setRelationInput}
-              placeholder="e.g. Brother, Mother, My Number"
-              placeholderTextColor="#64748b"
+              placeholder="Emergency Contact"
+              placeholderTextColor={Colors.textSecondary}
             />
 
-            <View style={styles.modalBtnRow}>
+            <View style={styles.inlineRow}>
               <TouchableOpacity
                 onPress={() => setModalVisible(false)}
-                style={styles.modalCancelBtn}
+                style={[styles.secondaryBtn, { flex: 1 }]}
               >
-                <Text style={styles.modalCancelText}>Cancel</Text>
+                <Text style={styles.secondaryBtnText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={handleSaveContact} style={styles.modalSaveBtn}>
-                <Text style={styles.modalSaveText}>Save Contact</Text>
+              <TouchableOpacity
+                onPress={() => void handleSaveContact()}
+                style={[styles.primaryBtn, { flex: 1 }]}
+              >
+                <Text style={styles.primaryBtnText}>Save</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -385,223 +517,241 @@ export default function GuardiansScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#080d1a" },
-  content: { paddingHorizontal: 16, paddingTop: 54, paddingBottom: 40 },
-  stepBadge: { color: "#ec4899", fontSize: 11, fontWeight: "900", letterSpacing: 0.5, marginBottom: 4 },
-  title: { color: "#FFFFFF", fontSize: 26, fontWeight: "900", marginBottom: 4 },
-  sub: { color: "#94a3b8", fontSize: 13, marginBottom: 18 },
-  topActionRow: { flexDirection: "row", gap: 10, marginBottom: 10 },
-  addBtn: {
-    backgroundColor: "#be185d",
-    paddingVertical: 15,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
+  container: { flex: 1, backgroundColor: Colors.background },
+  content: {
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 52,
+    paddingBottom: Spacing.xxl,
+    gap: Spacing.md,
   },
-  addBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 15 },
-  smsAllBtn: {
-    backgroundColor: "#0369a1",
-    paddingVertical: 15,
-    paddingHorizontal: 16,
-    borderRadius: 16,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  smsAllBtnText: { color: "#FFFFFF", fontWeight: "900", fontSize: 14 },
-  inviteLinkBtn: {
-    backgroundColor: "#0d1527",
-    borderWidth: 1,
-    borderColor: "#1e3a8a",
-    paddingVertical: 12,
-    borderRadius: 14,
-    alignItems: "center",
-    marginBottom: 20,
-  },
-  inviteLinkBtnText: { color: "#38bdf8", fontWeight: "800", fontSize: 13 },
-  inviteCard: {
-    backgroundColor: "#0d1527",
-    padding: 16,
-    borderRadius: 16,
-    marginBottom: 20,
-    borderWidth: 1,
-    borderColor: "#38bdf8",
-  },
-  inviteCardTitle: { color: "#38bdf8", fontSize: 12, fontWeight: "800" },
-  inviteUrl: { color: "#FFFFFF", fontSize: 13, marginTop: 4 },
-  sectionHeader: {
-    color: "#94a3b8",
-    fontSize: 12,
+  title: {
+    color: Colors.textPrimary,
+    fontSize: 24,
     fontWeight: "800",
-    textTransform: "uppercase",
-    marginBottom: 12,
+    fontFamily: FontFamily.heading,
+  },
+  sub: { color: Colors.textSecondary, fontSize: 13, lineHeight: 18 },
+  permissionCard: {
+    flexDirection: "row",
+    gap: Spacing.sm,
+    backgroundColor: Colors.warningSoft,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+  },
+  noticeCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.sm,
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+  },
+  noticeText: { color: Colors.textPrimary, fontSize: 12, flex: 1 },
+  card: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.lg,
+    gap: Spacing.sm,
+  },
+  cardTitle: {
+    color: Colors.textPrimary,
+    fontSize: 15,
+    fontWeight: "700",
+    fontFamily: FontFamily.heading,
+  },
+  cardSub: { color: Colors.textSecondary, fontSize: 12, lineHeight: 17 },
+  primaryBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+  },
+  primaryBtnText: { color: Colors.textOnPrimary, fontSize: 14, fontWeight: "800" },
+  secondaryBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.md,
+  },
+  secondaryBtnFull: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+  },
+  secondaryBtnText: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700" },
+  warnBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.warning,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.md,
+  },
+  warnBtnText: { color: Colors.background, fontSize: 13, fontWeight: "800" },
+  disabled: { opacity: 0.45 },
+  inlineRow: { flexDirection: "row", gap: Spacing.sm, marginTop: Spacing.xs },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+    backgroundColor: Colors.warningSoft,
+    borderRadius: Radii.control,
+    padding: Spacing.sm,
+  },
+  errorText: { color: Colors.textPrimary, fontSize: 12, flex: 1 },
+  inviteTokenBox: {
+    backgroundColor: Colors.backgroundDeep,
+    borderRadius: Radii.control,
+    padding: Spacing.sm,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  inviteLabel: { color: Colors.textSecondary, fontSize: 11 },
+  inviteValue: {
+    color: Colors.primary,
+    fontSize: 13,
+    fontWeight: "700",
+    fontFamily: FontFamily.mono,
+    marginTop: 2,
+  },
+  acceptRow: { flexDirection: "row", gap: Spacing.sm },
+  acceptInput: {
+    flex: 1,
+    minHeight: TouchTarget.min,
+    backgroundColor: Colors.backgroundDeep,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.md,
+    color: Colors.textPrimary,
+    fontSize: 13,
+  },
+  acceptBtn: {
+    minHeight: TouchTarget.min,
+    minWidth: 76,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.md,
+  },
+  acceptBtnText: { color: Colors.textOnPrimary, fontSize: 13, fontWeight: "800" },
+  sectionHeader: {
+    color: Colors.textPrimary,
+    fontSize: 16,
+    fontWeight: "700",
+    fontFamily: FontFamily.heading,
+    marginTop: Spacing.xs,
   },
   emptyCard: {
-    backgroundColor: "#0d1527",
-    padding: 20,
-    borderRadius: 16,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.xl,
     alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#1e293b",
+    gap: Spacing.sm,
   },
-  emptyText: { color: "#64748b", fontSize: 13, textAlign: "center" },
-  contactCard: {
-    backgroundColor: "#0d1527",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    padding: 16,
-    borderRadius: 20,
-    marginBottom: 12,
-    gap: 12,
-  },
-  cardTopRow: { flexDirection: "row", alignItems: "center", gap: 12 },
-  avatarCircle: {
+  contactTopRow: { flexDirection: "row", alignItems: "center", gap: Spacing.md },
+  avatar: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: "#1e293b",
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    alignItems: "center",
     justifyContent: "center",
-    alignItems: "center",
   },
-  avatarIcon: { fontSize: 20 },
-  contactName: { color: "#FFFFFF", fontSize: 16, fontWeight: "800" },
-  contactSub: { color: "#94a3b8", fontSize: 12, marginTop: 2 },
-  consentedBadge: {
-    backgroundColor: "#0891b2",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 12,
+  avatarText: { color: Colors.primary, fontSize: 15, fontWeight: "800" },
+  contactName: { color: Colors.textPrimary, fontSize: 15, fontWeight: "700" },
+  phoneToggle: { flexDirection: "row", alignItems: "center", gap: Spacing.xs, marginTop: 2 },
+  contactSub: { color: Colors.textSecondary, fontSize: 12 },
+  statusPill: {
+    color: Colors.primary,
+    backgroundColor: Colors.primarySoft,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 3,
+    borderRadius: Radii.pill,
+    fontSize: 11,
+    fontWeight: "700",
+    overflow: "hidden",
   },
-  consentedText: { color: "#FFFFFF", fontWeight: "800", fontSize: 11 },
-  cardActionsRow: {
+  actionRow: { flexDirection: "row", gap: Spacing.sm, marginTop: Spacing.xs },
+  actionBtn: {
+    flex: 1,
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
     flexDirection: "row",
-    gap: 8,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: "#1e293b",
-  },
-  waPill: {
-    flex: 1,
-    backgroundColor: "#15803d",
-    paddingVertical: 8,
-    borderRadius: 10,
     alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
   },
-  smsPill: {
-    flex: 1,
-    backgroundColor: "#0369a1",
-    paddingVertical: 8,
-    borderRadius: 10,
+  actionText: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700" },
+  manageRow: { flexDirection: "row", justifyContent: "flex-end", gap: Spacing.lg },
+  textLinkBtn: {
+    minHeight: 36,
+    flexDirection: "row",
     alignItems: "center",
+    gap: Spacing.xs,
   },
-  editPill: {
-    backgroundColor: "#1e293b",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    alignItems: "center",
-  },
-  removePill: {
-    backgroundColor: "#3f1419",
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-    alignItems: "center",
-  },
-  pillText: { color: "#FFFFFF", fontSize: 12, fontWeight: "800" },
-  editPillText: { color: "#38bdf8", fontSize: 12, fontWeight: "700" },
-  removeText: { color: "#f87171", fontSize: 12, fontWeight: "700" },
+  textLinkLabel: { color: Colors.textSecondary, fontSize: 12, fontWeight: "600" },
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(3, 7, 18, 0.85)",
+    backgroundColor: Colors.overlay,
     justifyContent: "center",
     alignItems: "center",
-    padding: 20,
+    padding: Spacing.lg,
   },
   modalCard: {
     width: "100%",
     maxWidth: 380,
-    backgroundColor: "#0d1527",
-    borderRadius: 22,
-    borderWidth: 1.5,
-    borderColor: "#be185d",
-    padding: 20,
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: Radii.modal,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    padding: Spacing.xl,
+    gap: Spacing.sm,
   },
-  modalTitle: { color: "#FFFFFF", fontSize: 18, fontWeight: "900", marginBottom: 4 },
-  modalSub: { color: "#94a3b8", fontSize: 12, marginBottom: 16 },
-  inputLabel: {
-    color: "#38bdf8",
-    fontSize: 10,
+  modalTitle: {
+    color: Colors.textPrimary,
+    fontSize: 18,
     fontWeight: "800",
-    letterSpacing: 0.4,
-    marginBottom: 6,
+    fontFamily: FontFamily.heading,
   },
+  inputLabel: { color: Colors.textSecondary, fontSize: 12, fontWeight: "700", marginTop: Spacing.xs },
   input: {
-    backgroundColor: "#080d1a",
+    minHeight: TouchTarget.min,
+    backgroundColor: Colors.backgroundDeep,
     borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    color: "#FFFFFF",
+    borderColor: Colors.border,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.md,
+    color: Colors.textPrimary,
     fontSize: 14,
-    marginBottom: 14,
-  },
-  modalBtnRow: { flexDirection: "row", gap: 10, marginTop: 4 },
-  modalCancelBtn: {
-    flex: 1,
-    backgroundColor: "#1e293b",
-    paddingVertical: 13,
-    borderRadius: 12,
-    alignItems: "center",
-  },
-  modalCancelText: { color: "#cbd5e1", fontWeight: "700", fontSize: 14 },
-  modalSaveBtn: {
-    flex: 1,
-    backgroundColor: "#be185d",
-    paddingVertical: 13,
-    borderRadius: 12,
-    alignItems: "center",
-  },
-  modalSaveText: { color: "#FFFFFF", fontWeight: "900", fontSize: 14 },
-  acceptInviteCard: {
-    backgroundColor: "#0d1527",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 18,
-  },
-  acceptInviteTitle: {
-    color: "#cbd5e1",
-    fontSize: 12,
-    fontWeight: "800",
-    marginBottom: 8,
-  },
-  acceptInviteRow: {
-    flexDirection: "row",
-    gap: 8,
-    alignItems: "center",
-  },
-  acceptInviteInput: {
-    flex: 1,
-    backgroundColor: "#080d1a",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    color: "#FFFFFF",
-    fontSize: 13,
-  },
-  acceptInviteBtn: {
-    backgroundColor: "#0284c7",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-  acceptInviteBtnText: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "800",
   },
 });

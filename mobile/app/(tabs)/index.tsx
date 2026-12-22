@@ -1,128 +1,138 @@
-import React, { useEffect, useState, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  View,
+  Alert,
+  Linking,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Switch,
   Text,
   TouchableOpacity,
-  ScrollView,
-  Switch,
-  Linking,
-  StyleSheet,
-  Alert,
-  Modal,
-  Pressable,
-  Animated
+  View,
 } from "react-native";
 import { useRouter } from "expo-router";
 import * as Location from "expo-location";
 import { Audio } from "expo-av";
+import { Ionicons } from "@expo/vector-icons";
+import { APP_RUNTIME_VERSION, APP_VERSION } from "../../src/config/app-config";
 import {
+  IncidentResponse,
   createIncidentAPI,
   fetchIncidentAPI,
   fetchLiveLocationStatusAPI,
   resolveIncidentAPI,
   sendLocationAPI,
   setLiveSharingAPI,
-  IncidentResponse,
 } from "../../src/services/api";
 import {
   buildLiveLocationPayload,
   liveLocationController,
   shouldCollectLocation,
 } from "../../src/services/live-location";
-import { offlineOutbox } from "../../src/services/offline-outbox";
+import { OutboxItem, offlineOutbox } from "../../src/services/offline-outbox";
 import { shakeDetector } from "../../src/services/shake-detector";
 import { useAuth } from "../../src/context/AuthContext";
 import { SafetyMap } from "../../src/components/SafetyMap";
 import { EvidenceRecorderModal } from "../../src/components/EvidenceRecorderModal";
 import { LiveShareModal } from "../../src/components/LiveShareModal";
 import { ReportHazardModal } from "../../src/components/ReportHazardModal";
+import { DiagnosticsModal } from "../../src/components/DiagnosticsModal";
+import {
+  MidnightSOSControl,
+  SosControlState,
+} from "../../src/components/safety/MidnightSOSControl";
+import { AlertStatusTimeline } from "../../src/components/safety/AlertStatusTimeline";
 import { SafetyHazardReport, safetyRadarService } from "../../src/services/safety-radar";
 import { generateSecureUUID } from "../../src/utils/uuid";
 import {
-  emergencyContactsService,
   EmergencyContact,
   SosHandoffMode,
   buildSOSBroadcastMessage,
   callPhoneNumber,
+  emergencyContactsService,
   getAlertableRelationContacts,
+  resolveAndSyncHandoffMode,
   sendSMSToPhones,
   setSosHandoffMode,
   subscribeSosHandoffMode,
   triggerAutomaticRelationAlerts,
 } from "../../src/services/emergency-contacts";
 import {
-  DirectSosPermissionStatus,
-  getDirectSosPermissionStatus,
   isDirectSosNativeAvailable,
   requestDirectSosPermissions,
 } from "../../src/services/direct-sos";
+import {
+  sosDiagnostics,
+  SosDiagnosticsSnapshot,
+} from "../../src/services/sos-diagnostics";
 import { locationTrailService, TrailPoint } from "../../src/services/location-trail";
+import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { user, session, signOut } = useAuth();
-  const userDisplayName = user?.user_metadata?.display_name || user?.email?.split("@")[0] || "User";
-  const [location, setLocation] = useState<{ latitude: number; longitude: number; accuracy?: number | null } | null>(null);
+  const { user, session, isDemoSession, signOut } = useAuth();
+  const userDisplayName =
+    user?.user_metadata?.display_name || user?.email?.split("@")[0] || "User";
+
+  const [location, setLocation] = useState<{
+    latitude: number;
+    longitude: number;
+    accuracy?: number | null;
+  } | null>(null);
+  const [localityLabel, setLocalityLabel] = useState<string>("Acquiring location...");
   const [activeIncident, setActiveIncident] = useState<IncidentResponse | null>(null);
   const activeIncidentRef = useRef<IncidentResponse | null>(null);
   const [shareLocationEnabled, setShareLocationEnabled] = useState(false);
   const [hasPendingLiveFix, setHasPendingLiveFix] = useState(false);
   const [lastLiveSyncedAt, setLastLiveSyncedAt] = useState<string | null>(null);
   const shareLocationEnabledRef = useRef(false);
-  const noInternetRef = useRef(false);
   const sessionRef = useRef(session);
   const userRef = useRef(user);
 
-  // Modals & Live Travel Data
+  const [diag, setDiag] = useState<SosDiagnosticsSnapshot>(sosDiagnostics.getSnapshot());
+  const diagRef = useRef<SosDiagnosticsSnapshot>(diag);
+
+  // Modals & UI
   const [showEvidenceModal, setShowEvidenceModal] = useState(false);
   const [showLiveShareModal, setShowLiveShareModal] = useState(false);
   const [showHazardModal, setShowHazardModal] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [mapInteracting, setMapInteracting] = useState(false);
-  const [sosHandoffMode, setSosHandoffModeState] = useState<SosHandoffMode>(() =>
+
+  const [sosHandoffMode, setSosHandoffModeState] = useState<SosHandoffMode>(
     isDirectSosNativeAvailable() ? "auto_silent" : "none"
   );
-  const [lastHandoffTarget, setLastHandoffTarget] = useState<"auto_silent" | "silent_sms">(
-    "auto_silent"
-  );
-  const [directPerms, setDirectPerms] = useState<DirectSosPermissionStatus>({
-    nativeAvailable: isDirectSosNativeAvailable(),
-    sendSms: false,
-    callPhone: false,
-  });
-  const sosHandoffModeRef = useRef<SosHandoffMode>(
-    isDirectSosNativeAvailable() ? "auto_silent" : "none"
-  );
+  const sosHandoffModeRef = useRef<SosHandoffMode>(sosHandoffMode);
+  const [lastSosDispatchMessage, setLastSosDispatchMessage] = useState<string | null>(null);
+
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
   const [safetyZones, setSafetyZones] = useState<SafetyHazardReport[]>([]);
   const [locationTrail, setLocationTrail] = useState<TrailPoint[]>([]);
+  const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
 
-  // Developer Failure State Simulators
-  const [noInternet, setNoInternet] = useState(false);
-  const [gpsActive, setGpsActive] = useState(true);
-  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
-
-  // Siren state
   const [sirenPlaying, setSirenPlaying] = useState(false);
   const soundRef = useRef<Audio.Sound | null>(null);
 
-  // Hold SOS animation & countdown state
-  const [holding, setHolding] = useState(false);
   const [showCountdown, setShowCountdown] = useState(false);
   const [countdownSeconds, setCountdownSeconds] = useState(3);
-  const countdownTimerRef = useRef<any>(null);
-  const holdTimerRef = useRef<any>(null);
-  const progressAnim = useRef(new Animated.Value(0)).current;
+  const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const isSosFiringRef = useRef(false);
   const startCountdownRef = useRef<(triggerType?: "manual" | "shake" | "voice") => void>(() => {});
-  const fireSOSAlertRef = useRef<(triggerType?: "manual" | "shake" | "voice") => Promise<void>>(async () => {});
+  const fireSOSAlertRef = useRef<(triggerType?: "manual" | "shake" | "voice") => Promise<void>>(
+    async () => {}
+  );
+  const lastGeocodedRef = useRef<string | null>(null);
+
+  const simulatedOffline = diag.simulatedOffline;
+  const gpsAllowed = !diag.simulatedGpsOff;
 
   useEffect(() => {
     shareLocationEnabledRef.current = shareLocationEnabled;
   }, [shareLocationEnabled]);
 
   useEffect(() => {
-    noInternetRef.current = noInternet;
-  }, [noInternet]);
+    diagRef.current = diag;
+  }, [diag]);
 
   useEffect(() => {
     sessionRef.current = session;
@@ -134,6 +144,11 @@ export default function HomeScreen() {
   }, [activeIncident]);
 
   useEffect(() => {
+    const unsubDiag = sosDiagnostics.subscribe((next) => {
+      diagRef.current = next;
+      setDiag(next);
+    });
+    const unsubOutbox = offlineOutbox.subscribe(setOutboxItems);
     const unsubShake = shakeDetector.subscribeShake(() => {
       if (!activeIncidentRef.current) {
         router.navigate("/(tabs)" as any);
@@ -143,96 +158,139 @@ export default function HomeScreen() {
     const unsubHandoff = subscribeSosHandoffMode((mode) => {
       sosHandoffModeRef.current = mode;
       setSosHandoffModeState(mode);
-      if (mode === "auto_silent" || mode === "silent_sms") {
-        setLastHandoffTarget(mode);
+    });
+    const unsubContacts = emergencyContactsService.subscribe(setEmergencyContacts);
+    const unsubTrail = locationTrailService.subscribe(setLocationTrail);
+
+    // Seed initial position from REAL last-known stored fix (never fake Delhi coords)
+    void locationTrailService.getLastKnownStoredPoint().then((stored) => {
+      if (stored) {
+        setLocation((prev) =>
+          prev ?? {
+            latitude: stored.latitude,
+            longitude: stored.longitude,
+            accuracy: stored.accuracy,
+          }
+        );
       }
     });
 
-    if (isDirectSosNativeAvailable()) {
-      void getDirectSosPermissionStatus().then((status) => {
-        setDirectPerms(status);
-        if (!status.sendSms || !status.callPhone) {
-          void requestDirectSosPermissions().then(setDirectPerms);
+    void liveLocationController.loadPendingFix().then((fix) => {
+      setHasPendingLiveFix(Boolean(fix));
+    });
+
+    const token = session?.access_token;
+    if (token && token !== "mock-demo-access-token") {
+      void fetchLiveLocationStatusAPI().then((status) => {
+        if (status?.is_sharing && status.mode === "normal") {
+          setShareLocationEnabled(true);
         }
       });
     }
 
-    // Initialize & load persistent offline outbox
-    const initOutbox = async () => {
-      const pending = await offlineOutbox.getPending();
-      setPendingOutboxCount(pending.length);
-      const pendingFix = await liveLocationController.loadPendingFix();
-      setHasPendingLiveFix(Boolean(pendingFix));
-    };
-    initOutbox();
-
-    // Restore server-side normal live sharing toggle for authenticated non-demo sessions
-    const restoreLiveSharing = async () => {
-      const token = session?.access_token;
-      if (!token || token === "mock-demo-access-token") return;
-      const status = await fetchLiveLocationStatusAPI();
-      if (status?.is_sharing && status.mode === "normal") {
-        setShareLocationEnabled(true);
-      }
-    };
-    restoreLiveSharing();
-
-    const unsubContacts = emergencyContactsService.subscribe(setEmergencyContacts);
-    const unsubTrail = locationTrailService.subscribe(setLocationTrail);
-    void safetyRadarService.syncCommunityHazardsFromBackend().then(setSafetyZones);
+    // Calmly check handoff migration without looping permission prompts
+    void resolveAndSyncHandoffMode();
 
     return () => {
+      unsubDiag();
+      unsubOutbox();
       unsubShake();
       unsubHandoff();
       unsubContacts();
       unsubTrail();
       if (soundRef.current) {
-        soundRef.current.unloadAsync();
+        void soundRef.current.unloadAsync();
       }
-      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
       if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
     };
   }, []);
 
-  // Watch live GPS movement and trace travelled path whenever gpsActive is enabled
+  // Refresh hazards whenever demo toggle or location changes
+  useEffect(() => {
+    let active = true;
+    void safetyRadarService
+      .syncCommunityHazardsFromBackend(location?.latitude, location?.longitude, {
+        includeDemo: diag.showDemoHazards,
+      })
+      .then((zones) => {
+        if (active) setSafetyZones(zones);
+      });
+    return () => {
+      active = false;
+    };
+  }, [diag.showDemoHazards, location?.latitude, location?.longitude]);
+
+  // Reverse-geocode area name for privacy on Home screen (avoid showing raw lat/long)
+  useEffect(() => {
+    if (!location || !gpsAllowed) return;
+    const key = `${location.latitude.toFixed(3)},${location.longitude.toFixed(3)}`;
+    if (key === lastGeocodedRef.current) return;
+    lastGeocodedRef.current = key;
+
+    let active = true;
+    Location.reverseGeocodeAsync({
+      latitude: location.latitude,
+      longitude: location.longitude,
+    })
+      .then((places) => {
+        if (!active) return;
+        const p = places?.[0];
+        if (p) {
+          const area = [p.district || p.subregion || p.street, p.city].filter(Boolean).join(", ");
+          setLocalityLabel(area || p.region || "Location locked");
+        } else {
+          setLocalityLabel("Location locked");
+        }
+      })
+      .catch(() => {
+        if (active) setLocalityLabel("Location locked");
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [location, gpsAllowed]);
+
+  // Watch live GPS
   useEffect(() => {
     let subscription: Location.LocationSubscription | null = null;
     let isMounted = true;
 
     const startWatching = async () => {
-      if (!gpsActive) return;
+      if (!gpsAllowed) {
+        setLocalityLabel("GPS simulator disabled");
+        return;
+      }
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== "granted" || !isMounted) return;
+        if (status !== "granted" || !isMounted) {
+          setLocalityLabel("Location permission needed");
+          return;
+        }
 
         const initial = await Location.getCurrentPositionAsync({
           accuracy: Location.Accuracy.High,
         });
         if (initial?.coords && isMounted) {
           setLocation(initial.coords);
-          locationTrailService.addPoint({
+          void locationTrailService.addPoint({
             latitude: initial.coords.latitude,
             longitude: initial.coords.longitude,
             accuracy: initial.coords.accuracy,
           });
           void syncLiveLocationFix(initial.coords);
-          void safetyRadarService
-            .syncCommunityHazardsFromBackend(initial.coords.latitude, initial.coords.longitude)
-            .then((zones) => {
-              if (isMounted) setSafetyZones(zones);
-            });
         }
 
         subscription = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.High,
-            distanceInterval: 8,
-            timeInterval: 4000,
+            distanceInterval: 10,
+            timeInterval: 5000,
           },
           (pos) => {
             if (!isMounted || !pos?.coords) return;
             setLocation(pos.coords);
-            locationTrailService.addPoint({
+            void locationTrailService.addPoint({
               latitude: pos.coords.latitude,
               longitude: pos.coords.longitude,
               accuracy: pos.coords.accuracy,
@@ -240,47 +298,48 @@ export default function HomeScreen() {
             void syncLiveLocationFix(pos.coords);
           }
         );
-      } catch (e) {
-        console.log("Location watcher unavailable");
+      } catch {
+        if (isMounted) setLocalityLabel("GPS signal unavailable");
       }
     };
 
-    startWatching();
+    void startWatching();
     return () => {
       isMounted = false;
-      if (subscription) {
-        subscription.remove();
-      }
+      subscription?.remove();
     };
-  }, [gpsActive]);
+  }, [gpsAllowed]);
 
-  // Sync outbox whenever connectivity is restored (noInternet toggled off)
+  // Auto-drain outbox when simulatedOffline flips off
   useEffect(() => {
-    const handleReconnectionSync = async () => {
-      if (!noInternet) {
-        const { synced } = await offlineOutbox.sync();
-        if (synced && synced.length > 0) {
-          setActiveIncident(synced[0]);
-        }
-        const pendingFix = await liveLocationController.loadPendingFix();
-        if (pendingFix) {
-          const flushed = await liveLocationController.flushPendingFix(() => noInternetRef.current);
-          setHasPendingLiveFix(!flushed);
-          if (flushed) {
-            setLastLiveSyncedAt(new Date().toISOString());
-          }
-        }
+    if (simulatedOffline) return;
+    const drain = async () => {
+      const { synced } = await offlineOutbox.sync();
+      if (synced && synced.length > 0) {
+        setActiveIncident(synced[0]);
       }
-      const pending = await offlineOutbox.getPending();
-      setPendingOutboxCount(pending.length);
+      const pendingFix = await liveLocationController.loadPendingFix();
+      if (pendingFix) {
+        const flushed = await liveLocationController.flushPendingFix(
+          () => diagRef.current.simulatedOffline
+        );
+        setHasPendingLiveFix(!flushed);
+        if (flushed) setLastLiveSyncedAt(new Date().toISOString());
+      }
     };
-    handleReconnectionSync();
-  }, [noInternet]);
+    void drain();
+  }, [simulatedOffline]);
 
-  const syncLiveLocationFix = async (coords: { latitude: number; longitude: number; accuracy?: number | null }) => {
+  const syncLiveLocationFix = async (coords: {
+    latitude: number;
+    longitude: number;
+    accuracy?: number | null;
+  }) => {
     const token = sessionRef.current?.access_token;
     const currentUser = userRef.current;
-    const isSosActiveNow = Boolean(activeIncidentRef.current && activeIncidentRef.current.status !== "resolved");
+    const isSosActiveNow = Boolean(
+      activeIncidentRef.current && activeIncidentRef.current.status !== "resolved"
+    );
     if (!token || token === "mock-demo-access-token" || !currentUser?.id) return;
     if (!shouldCollectLocation(isSosActiveNow, shareLocationEnabledRef.current)) return;
 
@@ -296,12 +355,12 @@ export default function HomeScreen() {
     );
 
     const { sent } = await liveLocationController.sendOrQueueFix(currentUser.id, payload, {
-      offlineSimulated: noInternetRef.current,
+      offlineSimulated: diagRef.current.simulatedOffline,
       onQueueChanged: (hasPending) => setHasPendingLiveFix(hasPending),
     });
     if (sent) {
       setLastLiveSyncedAt(new Date().toISOString());
-    } else if (!noInternetRef.current) {
+    } else if (!diagRef.current.simulatedOffline) {
       liveLocationController.scheduleRetry(
         (synced) => {
           if (synced) {
@@ -309,125 +368,77 @@ export default function HomeScreen() {
             setLastLiveSyncedAt(new Date().toISOString());
           }
         },
-        () => noInternetRef.current
+        () => diagRef.current.simulatedOffline
       );
     }
   };
 
   const handleToggleLiveShare = async (next: boolean) => {
+    if (isDemoSession) {
+      Alert.alert("Demo mode", "Live guardian sharing requires a signed-in account.");
+      return;
+    }
     setShareLocationEnabled(next);
     shareLocationEnabledRef.current = next;
-    const token = sessionRef.current?.access_token;
-    if (!token || token === "mock-demo-access-token") return;
-    if (!noInternetRef.current) {
+    if (!diagRef.current.simulatedOffline) {
       await setLiveSharingAPI(next);
     }
-    if (next && location && gpsActive) {
+    if (next && location && gpsAllowed) {
       await syncLiveLocationFix(location);
     }
   };
 
-  // Poll active incident status from backend & fresh GPS coordinates
+  // Poll active incident status from backend
   useEffect(() => {
-    let interval: any;
-    if (activeIncident && activeIncident.status !== "resolved") {
-      interval = setInterval(async () => {
-        if (!noInternet) {
-          const updated = await fetchIncidentAPI(activeIncident.id);
-          if (updated) {
-            setActiveIncident(updated);
-          }
-          if (gpsActive) {
-            try {
-              const fresh = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-              if (fresh?.coords) {
-                setLocation(fresh.coords);
-                await sendLocationAPI(activeIncident.id, {
-                  latitude: fresh.coords.latitude,
-                  longitude: fresh.coords.longitude,
-                  accuracy_m: fresh.coords.accuracy || 10,
-                  captured_at: new Date().toISOString()
-                });
-                void syncLiveLocationFix(fresh.coords);
-              }
-            } catch (e) {
-              if (location) {
-                await sendLocationAPI(activeIncident.id, {
-                  latitude: location.latitude,
-                  longitude: location.longitude,
-                  accuracy_m: location.accuracy || 12,
-                  captured_at: new Date().toISOString()
-                });
-              }
-            }
-          }
-        }
-        const pending = await offlineOutbox.getPending();
-        setPendingOutboxCount(pending.length);
-      }, 3000);
-    }
-    return () => clearInterval(interval);
-  }, [activeIncident, noInternet, gpsActive, location]);
+    if (!activeIncident || activeIncident.status === "resolved") return;
+    const interval = setInterval(async () => {
+      if (diagRef.current.simulatedOffline || isDemoSession) return;
+      if (activeIncident.status === "draft_local") {
+        const { synced } = await offlineOutbox.sync();
+        if (synced.length > 0) setActiveIncident(synced[0]);
+        return;
+      }
+      const updated = await fetchIncidentAPI(activeIncident.id);
+      if (updated) setActiveIncident(updated);
 
-  // Shake subscription is managed cleanly by shakeDetector.subscribeShake in useEffect above.
+      if (!diagRef.current.simulatedGpsOff && location) {
+        await sendLocationAPI(activeIncident.id, {
+          latitude: location.latitude,
+          longitude: location.longitude,
+          accuracy_m: location.accuracy || 10,
+          captured_at: new Date().toISOString(),
+        });
+      }
+    }, 4000);
+    return () => clearInterval(interval);
+  }, [activeIncident, location, isDemoSession]);
 
   const toggleSiren = async () => {
     try {
       if (sirenPlaying) {
-        if (soundRef.current) {
-          await soundRef.current.stopAsync();
-        }
+        if (soundRef.current) await soundRef.current.stopAsync();
         setSirenPlaying(false);
       } else {
-        const { sound } = await Audio.Sound.createAsync(
-          require("../../assets/siren.wav")
-        );
+        const { sound } = await Audio.Sound.createAsync(require("../../assets/siren.wav"));
         soundRef.current = sound;
         await sound.setIsLoopingAsync(true);
         await sound.playAsync();
         setSirenPlaying(true);
       }
-    } catch (e) {
-      Alert.alert("Siren", "Alert Siren Audio Playing...");
+    } catch {
+      Alert.alert("Siren unavailable", "Could not start siren audio on this device.");
     }
-  };
-
-  const startHold = () => {
-    setHolding(true);
-    Animated.timing(progressAnim, {
-      toValue: 1,
-      duration: 1500,
-      useNativeDriver: false
-    }).start();
-
-    holdTimerRef.current = setTimeout(() => {
-      setHolding(false);
-      progressAnim.setValue(0);
-      startCountdown("manual");
-    }, 1500);
-  };
-
-  const cancelHold = () => {
-    if (!holding) return;
-    setHolding(false);
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-    Animated.timing(progressAnim, {
-      toValue: 0,
-      duration: 200,
-      useNativeDriver: false
-    }).start();
   };
 
   const startCountdown = (triggerType: "manual" | "shake" | "voice" = "manual") => {
     setCountdownSeconds(3);
     setShowCountdown(true);
-
     if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
 
     countdownTimerRef.current = setInterval(() => {
       setCountdownSeconds((prev) => {
         if (prev <= 1) {
-          clearInterval(countdownTimerRef.current);
+          if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
           setShowCountdown(false);
           void fireSOSAlertRef.current(triggerType);
           return 0;
@@ -443,122 +454,109 @@ export default function HomeScreen() {
   };
 
   const fireSOSAlert = async (triggerType: "manual" | "shake" | "voice" = "manual") => {
-    // Prevent duplicate SOS submissions from rapid double-tapping
-    if (isSosFiringRef.current) {
-      console.warn("[SOS] Alert dispatch already in flight; ignoring duplicate trigger.");
-      return;
-    }
+    if (isSosFiringRef.current) return;
     isSosFiringRef.current = true;
+    setLastSosDispatchMessage(null);
 
     try {
       const clientEventId = generateSecureUUID();
-    
-    if (!sirenPlaying) {
-      toggleSiren();
-    }
+      if (!sirenPlaying) void toggleSiren();
 
-    const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
-      triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
+      const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
+        triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
 
-    const payload = {
-      client_event_id: clientEventId,
-      trigger: backendTrigger,
-      occurred_at: new Date().toISOString(),
-      location: gpsActive && location ? {
-        latitude: location.latitude,
-        longitude: location.longitude,
-        accuracy_m: location.accuracy || 10,
-        captured_at: new Date().toISOString()
-      } : undefined,
-      share_location: true
-    };
-
-    if (noInternet) {
-      offlineOutbox.enqueue(payload);
-      const offlineIncident = {
-        id: clientEventId,
-        owner_id: "user-123",
+      const payload = {
         client_event_id: clientEventId,
         trigger: backendTrigger,
-        status: "draft_local" as const,
-        alert_status: "queued" as const,
-        started_at: new Date().toISOString()
+        occurred_at: new Date().toISOString(),
+        location:
+          !diagRef.current.simulatedGpsOff && location
+            ? {
+                latitude: location.latitude,
+                longitude: location.longitude,
+                accuracy_m: location.accuracy || 10,
+                captured_at: new Date().toISOString(),
+              }
+            : undefined,
+        share_location: true,
       };
-      setActiveIncident(offlineIncident);
-      activeIncidentRef.current = offlineIncident;
-      const activeHandoff = sosHandoffModeRef.current;
-      if (activeHandoff !== "none") {
-        void triggerAutomaticRelationAlerts({
-          latitude: gpsActive ? location?.latitude : undefined,
-          longitude: gpsActive ? location?.longitude : undefined,
-          incidentId: clientEventId,
-          senderName: userDisplayName,
-          locationTrail,
-          handoffMode: activeHandoff,
-        });
+
+      let savedIncident: IncidentResponse | null = null;
+      if (!diagRef.current.simulatedOffline && !isDemoSession) {
+        savedIncident = await createIncidentAPI(payload);
       }
-      return;
-    }
 
-    const res = await createIncidentAPI(payload);
-    if (res) {
-      setActiveIncident(res);
-      activeIncidentRef.current = res;
-    } else {
-      offlineOutbox.enqueue(payload);
-      const localIncident = {
-        id: clientEventId,
-        owner_id: "user-123",
-        client_event_id: clientEventId,
-        trigger: backendTrigger,
-        status: "draft_local" as const,
-        alert_status: "queued" as const,
-        started_at: new Date().toISOString()
-      };
-      setActiveIncident(localIncident);
-      activeIncidentRef.current = localIncident;
-    }
+      if (savedIncident) {
+        setActiveIncident(savedIncident);
+        activeIncidentRef.current = savedIncident;
+      } else {
+        await offlineOutbox.enqueue(payload);
+        const localIncident: IncidentResponse = {
+          id: clientEventId,
+          owner_id: userRef.current?.id || "local",
+          client_event_id: clientEventId,
+          trigger: backendTrigger,
+          status: "draft_local",
+          alert_status: "queued",
+          started_at: payload.occurred_at,
+        };
+        setActiveIncident(localIncident);
+        activeIncidentRef.current = localIncident;
+      }
 
-    const activeHandoff = sosHandoffModeRef.current;
-    if (activeHandoff !== "none") {
-      void triggerAutomaticRelationAlerts({
-        latitude: gpsActive ? location?.latitude : undefined,
-        longitude: gpsActive ? location?.longitude : undefined,
-        incidentId: res?.id || clientEventId,
+      // Truthful relation dispatch (records exact reason/result in diagnostics + UI)
+      const outcome = await triggerAutomaticRelationAlerts({
+        latitude: !diagRef.current.simulatedGpsOff ? location?.latitude : undefined,
+        longitude: !diagRef.current.simulatedGpsOff ? location?.longitude : undefined,
+        incidentId: savedIncident?.id || clientEventId,
         senderName: userDisplayName,
         locationTrail,
-        handoffMode: activeHandoff,
+        handoffMode: sosHandoffModeRef.current,
       });
+      setLastSosDispatchMessage(outcome.summary);
+    } catch (err: any) {
+      setLastSosDispatchMessage(`Alert recorded locally. Dispatch error: ${err?.message || "unknown"}`);
+    } finally {
+      setTimeout(() => {
+        isSosFiringRef.current = false;
+      }, 1200);
     }
-  } catch (err) {
-    console.error("[SOS] Error firing SOS alert:", err);
-    Alert.alert("SOS Emergency", "Emergency alert recorded locally. Outbox will sync when online.");
-  } finally {
-    setTimeout(() => {
-      isSosFiringRef.current = false;
-    }, 1200);
-  }
-};
+  };
 
   startCountdownRef.current = startCountdown;
   fireSOSAlertRef.current = fireSOSAlert;
 
   const handleResolveIncident = async () => {
-    if (activeIncident && activeIncident.id) {
+    if (!activeIncident) return;
+    if (activeIncident.status !== "draft_local" && !isDemoSession) {
       await resolveIncidentAPI(activeIncident.id);
-      setActiveIncident(null);
-      activeIncidentRef.current = null;
-      if (sirenPlaying && soundRef.current) {
-        soundRef.current.stopAsync();
-        setSirenPlaying(false);
-      }
+    }
+    setActiveIncident(null);
+    activeIncidentRef.current = null;
+    setLastSosDispatchMessage(null);
+    if (sirenPlaying && soundRef.current) {
+      await soundRef.current.stopAsync();
+      setSirenPlaying(false);
     }
   };
 
-  const fillWidth = progressAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ["0%", "100%"]
-  });
+  const alertableContacts = getAlertableRelationContacts(emergencyContacts);
+  const primaryContact = alertableContacts[0];
+  const smsIsSilentReady = diag.nativeModuleAvailable && diag.sendSmsGranted;
+  const callIsDirectReady = diag.nativeModuleAvailable && diag.callPhoneGranted;
+
+  const sosState: SosControlState = showCountdown
+    ? "arming"
+    : activeIncident && activeIncident.status !== "resolved"
+    ? activeIncident.status === "acknowledged" ||
+      activeIncident.alert_status === "guardian_acknowledged"
+      ? "acknowledged"
+      : "broadcast"
+    : "idle";
+
+  const activeOutboxItem = activeIncident
+    ? outboxItems.find((o) => o.id === activeIncident.client_event_id)
+    : outboxItems[0];
 
   return (
     <ScrollView
@@ -566,959 +564,738 @@ export default function HomeScreen() {
       contentContainerStyle={styles.contentContainer}
       scrollEnabled={!mapInteracting}
     >
-      {/* Brand Header */}
+      {/* Header */}
       <View style={styles.headerRow}>
-        <View style={styles.brandContainer}>
-          <Text style={styles.shieldIcon}>🛡️</Text>
-          <Text style={styles.brandTitle}>Citizen Safety</Text>
-        </View>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <TouchableOpacity onPress={() => router.push("/guardians" as any)} style={styles.guardiansLink}>
-            <Text style={styles.guardiansLinkText}>👥 Guardians</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => {
-              Alert.alert("Sign Out", "Are you sure you want to sign out?", [
-                { text: "Cancel", style: "cancel" },
-                { text: "Sign Out", style: "destructive", onPress: () => signOut() },
-              ]);
-            }}
-            style={styles.signOutHeaderBtn}
-          >
-            <Text style={styles.signOutHeaderBtnText}>Sign Out 🚪</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <Text style={styles.greetingTitle}>Hello, {userDisplayName} 👋</Text>
-
-      {/* Developer Failure State Simulators Card */}
-      <View style={styles.simulatorCard}>
-        <Text style={styles.simulatorHeader}>FAILURE STATE SIMULATORS (FOR DEVELOPERS)</Text>
-        <View style={styles.simulatorRow}>
-          <View style={styles.toggleGroup}>
-            <Text style={styles.redDot}>🔴</Text>
-            <Text style={styles.toggleLabel}>No Internet (Offline)</Text>
-            <Switch
-              value={noInternet}
-              onValueChange={setNoInternet}
-              trackColor={{ false: "#374151", true: "#ef4444" }}
-              thumbColor={noInternet ? "#fef2f2" : "#9ca3af"}
-            />
-          </View>
-
-          <View style={styles.toggleGroup}>
-            <Text style={styles.greenDot}>🟢</Text>
-            <Text style={styles.toggleLabel}>GPS Active</Text>
-            <Switch
-              value={gpsActive}
-              onValueChange={setGpsActive}
-              trackColor={{ false: "#374151", true: "#10b981" }}
-              thumbColor={gpsActive ? "#ecfdf5" : "#9ca3af"}
-            />
+        <View style={styles.brandRow}>
+          <Ionicons name="shield-checkmark" size={26} color={Colors.primary} />
+          <View>
+            <Text style={styles.brandTitle}>Citizen Safety</Text>
+            <Text style={styles.greetingSub}>Hello, {userDisplayName}</Text>
           </View>
         </View>
-        <View style={[styles.simulatorRow, { marginTop: 10 }]}>
-          <View style={styles.toggleGroup}>
-            <Text style={styles.greenDot}>📞</Text>
-            <Text style={styles.toggleLabel}>Hands-Free SOS</Text>
-            <Switch
-              value={sosHandoffMode !== "none"}
-              onValueChange={async (enabled) => {
-                if (enabled) {
-                  if (isDirectSosNativeAvailable() && (!directPerms.sendSms || !directPerms.callPhone)) {
-                    const updated = await requestDirectSosPermissions();
-                    setDirectPerms(updated);
-                  }
-                  await setSosHandoffMode(lastHandoffTarget);
-                } else {
-                  await setSosHandoffMode("none");
-                }
-              }}
-              trackColor={{ false: "#374151", true: "#ec4899" }}
-              thumbColor={sosHandoffMode !== "none" ? "#fdf2f8" : "#9ca3af"}
-            />
-          </View>
-          <TouchableOpacity
-            onPress={async () => {
-              const order: SosHandoffMode[] = isDirectSosNativeAvailable()
-                ? ["auto_silent", "silent_sms", "none"]
-                : ["call", "sms", "none"];
-              const idx = order.indexOf(sosHandoffMode);
-              const next = order[(idx + 1) % order.length];
-              if (next !== "none" && isDirectSosNativeAvailable() && (!directPerms.sendSms || !directPerms.callPhone)) {
-                const updated = await requestDirectSosPermissions();
-                setDirectPerms(updated);
-              }
-              if (next === "auto_silent" || next === "silent_sms") {
-                setLastHandoffTarget(next);
-              }
-              await setSosHandoffMode(next);
-            }}
-            style={styles.callModePill}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.callModePillText}>
-              {sosHandoffMode === "auto_silent"
-                ? "Auto: Silent SMS + Call"
-                : sosHandoffMode === "silent_sms"
-                ? "Auto: Silent SMS Only"
-                : sosHandoffMode === "call"
-                ? "Handoff: Call Only"
-                : sosHandoffMode === "sms"
-                ? "Handoff: SMS Only"
-                : "Stay in App (Push)"}
-            </Text>
-          </TouchableOpacity>
-        </View>
-        {directPerms.nativeAvailable && (!directPerms.sendSms || !directPerms.callPhone) && (
-          <TouchableOpacity
-            onPress={() => void requestDirectSosPermissions().then(setDirectPerms)}
-            style={[styles.callModePill, { marginTop: 8, alignSelf: "flex-start", borderColor: "#f59e0b" }]}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.callModePillText, { color: "#fde68a" }]}>
-              🔓 Tap to allow Hands-Free SMS & Direct Call ({!directPerms.sendSms ? "SMS" : ""}{!directPerms.sendSms && !directPerms.callPhone ? " + " : ""}{!directPerms.callPhone ? "Call" : ""})
-            </Text>
-          </TouchableOpacity>
-        )}
-      </View>
-
-      {/* Status Banner */}
-      {noInternet || activeIncident?.status === "draft_local" || pendingOutboxCount > 0 ? (
-        <View style={[styles.statusBanner, styles.offlineBanner]}>
-          <Text style={styles.bannerTitle}>⚠️ NOT SENT — Waiting for Network</Text>
-          <Text style={styles.bannerSub}>
-            {pendingOutboxCount > 0
-              ? `SOS queued in persistent outbox (${pendingOutboxCount} pending). Will auto-sync when network returns.`
-              : "SOS queued in local encrypted outbox. Will auto-sync when network returns."}
-          </Text>
-        </View>
-      ) : activeIncident?.status === "acknowledged" || activeIncident?.alert_status === "guardian_acknowledged" ? (
-        <View style={[styles.statusBanner, styles.ackBanner]}>
-          <Text style={styles.bannerTitle}>🟢 Guardian Acknowledged Alert</Text>
-          <Text style={styles.bannerSub}>
-            {activeIncident?.acknowledgements?.[0]?.guardian_name || "Mom"} acknowledged your emergency alert.
-          </Text>
-        </View>
-      ) : activeIncident ? (
-        <View style={[styles.statusBanner, styles.activeBanner]}>
-          <Text style={styles.bannerTitle}>🚨 SOS Alert Broadcasted</Text>
-          <Text style={styles.bannerSub}>
-            Ready to notify {emergencyContacts.length} saved contact{emergencyContacts.length === 1 ? "" : "s"} ({emergencyContacts.map((c) => c.name).join(", ") || "Guardians"})
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.statusBanner}>
-          <View style={styles.statusRow}>
-            <Text style={styles.statusGreenDot}>🟢</Text>
-            <Text style={styles.statusTitle}>Status: Safe & Protected</Text>
-          </View>
-          <Text style={styles.statusSub}>All safety sensors & guardians active</Text>
-        </View>
-      )}
-
-      {/* Central Circular SOS Button */}
-      {/* onPress removed intentionally: hold (onPressIn/onPressOut) is the sole trigger to prevent double-fire */}
-      <View style={styles.sosContainer}>
-        <Pressable
-          onPressIn={startHold}
-          onPressOut={cancelHold}
-          style={styles.sosButton}
+        <TouchableOpacity
+          onPress={() => {
+            Alert.alert("Sign out", "Are you sure you want to sign out?", [
+              { text: "Cancel", style: "cancel" },
+              { text: "Sign out", style: "destructive", onPress: () => void signOut() },
+            ]);
+          }}
+          style={styles.iconHeaderBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Sign out"
         >
-          <Animated.View style={[styles.progressFill, { width: fillWidth }]} />
-          <View style={styles.sosContent}>
-            <Text style={styles.sosTitle}>SOS</Text>
-            <Text style={styles.sosSubtitle}>HOLD 1.5 SEC FOR HELP</Text>
-          </View>
-        </Pressable>
+          <Ionicons name="log-out-outline" size={20} color={Colors.textPrimary} />
+        </TouchableOpacity>
       </View>
 
-      {/* Active Incident Resolve + Direct WhatsApp/SMS Alert Bar */}
-      {activeIncident && activeIncident.status !== "resolved" && (
-        <View style={styles.activeSosActionsBox}>
-          <View style={styles.sosShareRow}>
+      {isDemoSession ? (
+        <View style={styles.degradedCard}>
+          <Ionicons name="flask-outline" size={18} color={Colors.warning} />
+          <Text style={styles.degradedText}>
+            Demo session (local only). Cloud invites, backend sync, and FCM push are disabled.
+          </Text>
+        </View>
+      ) : null}
+
+      {/* Honest Readiness Chips (never claims guaranteed safety) */}
+      <View style={styles.readinessGrid}>
+        <StatusChip
+          icon={location && gpsAllowed ? "locate" : "locate-outline"}
+          label={location && gpsAllowed ? "GPS ready" : "GPS pending"}
+          tone={location && gpsAllowed ? "ok" : "warn"}
+        />
+        <StatusChip
+          icon={simulatedOffline ? "cloud-offline-outline" : "wifi-outline"}
+          label={simulatedOffline ? "Offline" : "Online"}
+          tone={simulatedOffline ? "warn" : "ok"}
+        />
+        <StatusChip
+          icon="people-outline"
+          label={`${alertableContacts.length} guardian${alertableContacts.length === 1 ? "" : "s"}`}
+          tone={alertableContacts.length > 0 ? "ok" : "warn"}
+        />
+        <StatusChip
+          icon={smsIsSilentReady ? "chatbox-outline" : "alert-circle-outline"}
+          label={
+            smsIsSilentReady
+              ? "Silent SMS ready"
+              : diag.nativeModuleAvailable
+              ? "SMS composer fallback"
+              : "Legacy build"
+          }
+          tone={smsIsSilentReady ? "ok" : "warn"}
+        />
+      </View>
+
+      {/* Non-blocking degraded-state banner when SEND_SMS / CALL_PHONE permission denied */}
+      {diag.nativeModuleAvailable && (!diag.sendSmsGranted || !diag.callPhoneGranted) ? (
+        <View style={styles.degradedCard}>
+          <Ionicons name="warning-outline" size={20} color={Colors.warning} />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.degradedTitle}>
+              {!diag.sendSmsGranted
+                ? "Silent SMS off — SOS will open the composer"
+                : "Direct call off — SOS will open the dialer"}
+            </Text>
+            <Text style={styles.degradedSub}>
+              Grant SMS and Phone permissions once so panic alerts need no extra taps.
+            </Text>
+            <View style={styles.degradedBtns}>
+              <TouchableOpacity
+                onPress={async () => {
+                  await requestDirectSosPermissions();
+                  await resolveAndSyncHandoffMode();
+                }}
+                style={styles.degradedBtnPrimary}
+                accessibilityRole="button"
+                accessibilityLabel="Enable SMS and phone permissions"
+              >
+                <Text style={styles.degradedBtnPrimaryText}>Enable permissions</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => void Linking.openSettings()}
+                style={styles.degradedBtnSecondary}
+                accessibilityRole="button"
+                accessibilityLabel="Open Android app settings"
+              >
+                <Text style={styles.degradedBtnSecondaryText}>Open settings</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      {/* Midnight Shield SOS Centerpiece */}
+      <MidnightSOSControl
+        sosState={sosState}
+        stateTimestamp={activeIncident?.started_at}
+        stateDetail={lastSosDispatchMessage || undefined}
+        onArmCountdown={(src) => startCountdown(src)}
+        onResolve={() => void handleResolveIncident()}
+      />
+
+      {/* Explicit Active Emergency Delivery Timeline + Behavior-Labeled Controls */}
+      {activeIncident && activeIncident.status !== "resolved" ? (
+        <View style={styles.activeSection}>
+          <AlertStatusTimeline
+            status={activeIncident.status}
+            alertStatus={activeIncident.alert_status}
+            queuedAt={activeOutboxItem?.queued_at || activeIncident.started_at}
+            serverAcceptedAt={
+              activeIncident.status !== "draft_local" ? activeIncident.started_at : undefined
+            }
+            acknowledgedBy={activeIncident.acknowledgements?.[0]?.guardian_name}
+            acknowledgedAt={activeIncident.acknowledgements?.[0]?.acknowledged_at}
+            retryCount={activeOutboxItem?.retry_count}
+            nextRetryAt={activeOutboxItem?.next_retry_at}
+            lastError={activeOutboxItem?.last_error}
+          />
+
+          <View style={styles.activeActionsRow}>
             <TouchableOpacity
               onPress={async () => {
-                const list = emergencyContacts.length > 0 ? emergencyContacts : await emergencyContactsService.getContacts();
-                const targets = getAlertableRelationContacts(list);
                 const msg = buildSOSBroadcastMessage({
-                  latitude: location?.latitude ?? NaN,
-                  longitude: location?.longitude ?? NaN,
+                  latitude: location?.latitude,
+                  longitude: location?.longitude,
                   incidentId: activeIncident.id,
                   isSosActive: true,
                   senderName: userDisplayName,
                   locationTrail,
                 });
-                await sendSMSToPhones(targets.map((c) => c.phone), msg);
+                const res = await sendSMSToPhones(
+                  alertableContacts.map((c) => c.phone),
+                  msg
+                );
+                setLastSosDispatchMessage(res.summary);
               }}
-              style={[styles.sosDirectBtn, styles.sosSmsDirectBtn]}
-              activeOpacity={0.8}
+              style={styles.activeActionBtn}
+              accessibilityRole="button"
+              accessibilityLabel={
+                smsIsSilentReady
+                  ? `Send silent SMS to ${alertableContacts.length} guardians`
+                  : `Open SMS composer for ${alertableContacts.length} guardians`
+              }
             >
-              <Text style={styles.sosDirectBtnText}>✉️ SMS ({getAlertableRelationContacts(emergencyContacts).length})</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={async () => {
-                const list = emergencyContacts.length > 0 ? emergencyContacts : await emergencyContactsService.getContacts();
-                const primary = getAlertableRelationContacts(list)[0];
-                if (!primary) {
-                  Alert.alert("No Relation Phone", "Add a guardian or relation phone number in the Guardians tab.");
-                  return;
-                }
-                const ok = await callPhoneNumber(primary.phone);
-                if (!ok) Alert.alert("Call Unavailable", `Could not open dialer for ${primary.phone}.`);
-              }}
-              style={[styles.sosDirectBtn, styles.sosCallDirectBtn]}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.sosDirectBtnText}>
-                📞 Call {getAlertableRelationContacts(emergencyContacts)[0]?.name?.split(" ")[0] || "Relation"}
+              <Ionicons name="chatbox-outline" size={18} color={Colors.textOnPrimary} />
+              <Text style={styles.activeActionPrimaryText}>
+                {smsIsSilentReady
+                  ? `Send SMS now (${alertableContacts.length})`
+                  : `Open SMS composer (${alertableContacts.length})`}
               </Text>
             </TouchableOpacity>
+
             <TouchableOpacity
-              onPress={() => setShowLiveShareModal(true)}
-              style={[styles.sosDirectBtn, styles.sosWaDirectBtn]}
-              activeOpacity={0.8}
+              onPress={async () => {
+                if (!primaryContact) {
+                  Alert.alert("No guardian phone", "Add a contact in the Guardians tab.");
+                  return;
+                }
+                const res = await callPhoneNumber(primaryContact.phone);
+                setLastSosDispatchMessage(res.summary);
+              }}
+              style={styles.activeActionSecondaryBtn}
+              accessibilityRole="button"
+              accessibilityLabel={
+                callIsDirectReady
+                  ? `Call ${primaryContact?.name || "guardian"} directly`
+                  : `Open dialer for ${primaryContact?.name || "guardian"}`
+              }
             >
-              <Text style={styles.sosDirectBtnText}>💬 WhatsApp</Text>
+              <Ionicons name="call-outline" size={18} color={Colors.textPrimary} />
+              <Text style={styles.activeActionSecondaryText}>
+                {callIsDirectReady
+                  ? `Call ${primaryContact?.name?.split(" ")[0] || "guardian"}`
+                  : `Open dialer`}
+              </Text>
             </TouchableOpacity>
           </View>
-          <TouchableOpacity onPress={handleResolveIncident} style={styles.resolveBtn}>
-            <Text style={styles.resolveBtnText}>✅ Mark Myself Safe & Resolve SOS</Text>
-          </TouchableOpacity>
         </View>
-      )}
+      ) : null}
 
-      {/* 4 Quick Action Cards Grid (2x2) */}
-      <View style={styles.quickGrid}>
-        <TouchableOpacity onPress={() => router.push("/journey" as any)} style={styles.quickCard}>
-          <Text style={styles.cardIcon}>🚗</Text>
-          <Text style={styles.cardTitle}>Safe Journey</Text>
-          <Text style={styles.cardSub}>ETA & Check-in alerts</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity onPress={() => router.push("/triggers" as any)} style={styles.quickCard}>
-          <Text style={styles.cardIcon}>📱</Text>
-          <Text style={styles.cardTitle}>Shake Alert</Text>
-          <Text style={styles.cardSub}>Gesture countdown</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity onPress={() => router.push("/triggers" as any)} style={styles.quickCard}>
-          <Text style={styles.cardIcon}>🗣️</Text>
-          <Text style={styles.cardTitle}>Voice Trigger</Text>
-          <Text style={styles.cardSub}>"Help" / "Bachao"</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity onPress={() => router.push("/incident" as any)} style={styles.quickCard}>
-          <Text style={styles.cardIcon}>📋</Text>
-          <Text style={styles.cardTitle}>Guardian Log</Text>
-          <Text style={styles.cardSub}>Ack & Status sync</Text>
+      {/* Hands-Free Mode Control (user-facing, not dev simulator) */}
+      <View style={styles.modeCard}>
+        <View style={styles.modeTextWrap}>
+          <Text style={styles.modeTitle}>Automatic SOS alert mode</Text>
+          <Text style={styles.modeSub}>
+            {sosHandoffMode === "auto_silent"
+              ? "Sends silent SMS and places direct call on SOS."
+              : sosHandoffMode === "silent_sms"
+              ? "Sends silent SMS only and stays inside the app."
+              : sosHandoffMode === "call"
+              ? "Opens dialer on SOS (requires tap to call)."
+              : sosHandoffMode === "sms"
+              ? "Opens SMS composer on SOS (requires tap to send)."
+              : "Backend push alert only (no automatic SMS or call)."}
+          </Text>
+        </View>
+        <TouchableOpacity
+          onPress={async () => {
+            const order: SosHandoffMode[] = isDirectSosNativeAvailable()
+              ? ["auto_silent", "silent_sms", "none"]
+              : ["sms", "call", "none"];
+            const next = order[(order.indexOf(sosHandoffMode) + 1) % order.length];
+            await setSosHandoffMode(next);
+          }}
+          style={styles.modePill}
+          accessibilityRole="button"
+          accessibilityLabel="Change automatic SOS alert mode"
+        >
+          <Text style={styles.modePillText}>
+            {sosHandoffMode === "auto_silent"
+              ? "SMS + Call"
+              : sosHandoffMode === "silent_sms"
+              ? "Silent SMS"
+              : sosHandoffMode === "call"
+              ? "Dialer"
+              : sosHandoffMode === "sms"
+              ? "Composer"
+              : "Push only"}
+          </Text>
         </TouchableOpacity>
       </View>
 
-      {/* Live GPS Map & Travelled Trace Section */}
-      <View style={styles.radarSection}>
-        <View style={styles.radarHeader}>
-          <Text style={styles.radarTitle}>▶ Live Map & Travelled Trace</Text>
+      {/* Quick Action Grid (2x2) */}
+      <View style={styles.quickGrid}>
+        <QuickTile
+          icon="navigate-outline"
+          title="Safe journey"
+          subtitle="ETA and route check"
+          onPress={() => router.push("/journey" as any)}
+        />
+        <QuickTile
+          icon="phone-portrait-outline"
+          title="Shake alert"
+          subtitle="3-axis trigger settings"
+          onPress={() => router.push("/triggers" as any)}
+        />
+        <QuickTile
+          icon="mic-outline"
+          title="Voice trigger"
+          subtitle="Phrase confirm flow"
+          onPress={() => router.push("/triggers" as any)}
+        />
+        <QuickTile
+          icon="document-text-outline"
+          title="Guardian log"
+          subtitle="Delivery and ack trail"
+          onPress={() => router.push("/incident" as any)}
+        />
+      </View>
+
+      {/* Live Map & Area Label (raw coordinates omitted on Home for privacy) */}
+      <View style={styles.sectionBlock}>
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Live map and trace</Text>
           <TouchableOpacity
             onPress={() => router.push("/offline-maps" as any)}
-            style={styles.offlineManageBtn}
-            activeOpacity={0.8}
+            style={styles.offlineLinkBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Open offline maps manager"
           >
-            <Text style={styles.offlineManageBtnText}>🗺️ Offline Maps</Text>
+            <Ionicons name="cloud-download-outline" size={16} color={Colors.primary} />
+            <Text style={styles.offlineLinkText}>Cache maps</Text>
           </TouchableOpacity>
         </View>
 
-        <View style={styles.liveShareToggleRow}>
-          <View style={{ flex: 1, paddingRight: 10 }}>
-            <Text style={styles.liveShareToggleTitle}>Share live location with guardians</Text>
-            <Text style={styles.liveShareToggleSub}>
+        <View style={styles.liveShareRow}>
+          <View style={{ flex: 1, paddingRight: Spacing.md }}>
+            <Text style={styles.liveShareTitle}>Share live location with guardians</Text>
+            <Text style={styles.liveShareSub}>
               {activeIncident && activeIncident.status !== "resolved"
-                ? "🚨 Emergency SOS sharing active in database"
+                ? "Emergency sharing active"
                 : shareLocationEnabled
                 ? lastLiveSyncedAt
-                  ? "🟢 Syncing live position to guardian portal"
-                  : "🟢 Live sharing enabled"
+                  ? `Synced at ${new Date(lastLiveSyncedAt).toLocaleTimeString()}`
+                  : "Sharing enabled"
                 : hasPendingLiveFix
-                ? "📡 Queued latest fix until network returns"
-                : "Off by default until SOS or toggled on"}
+                ? "Latest fix queued until online"
+                : "Off until SOS or enabled"}
             </Text>
           </View>
           <Switch
             value={shareLocationEnabled}
-            onValueChange={handleToggleLiveShare}
-            trackColor={{ false: "#374151", true: "#10b981" }}
-            thumbColor={shareLocationEnabled ? "#ecfdf5" : "#9ca3af"}
+            onValueChange={(v) => void handleToggleLiveShare(v)}
+            trackColor={{ false: Colors.border, true: Colors.primary }}
+            thumbColor={Colors.textPrimary}
+            accessibilityLabel="Share live location with guardians"
           />
         </View>
 
-        <Text style={styles.coordText}>
-          Coordinates: {location ? `${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}` : "📍 Locating Device GPS..."}
-        </Text>
-        <Text style={styles.accuracyText}>
-          {location ? `Accuracy: ±${Math.round(location.accuracy || 12)}m • Trace: ${locationTrail.length} pts` : "Awaiting device satellite fix..."}
-        </Text>
+        <View style={styles.localityRow}>
+          <Ionicons name="location-outline" size={16} color={Colors.primary} />
+          <Text style={styles.localityText}>
+            {localityLabel}
+            {location && gpsAllowed ? ` (±${Math.round(location.accuracy || 12)}m)` : ""}
+          </Text>
+        </View>
 
-        {/* Native MapLibre Street Map + Travelled Location Trace */}
         <SafetyMap
-          latitude={location?.latitude}
-          longitude={location?.longitude}
+          latitude={gpsAllowed ? location?.latitude : null}
+          longitude={gpsAllowed ? location?.longitude : null}
           accuracy={location?.accuracy || 12}
           locationTrail={locationTrail}
           safetyZones={safetyZones}
-          isSosActive={!!activeIncident && activeIncident.status !== "resolved"}
+          isSosActive={Boolean(activeIncident && activeIncident.status !== "resolved")}
+          isOfflineSimulated={simulatedOffline}
           height={310}
           onOpenMapManager={() => router.push("/offline-maps" as any)}
           onSendLocation={() => setShowLiveShareModal(true)}
           onInteractionChange={setMapInteracting}
         />
 
-        {/* Quick Action Buttons */}
-        <View style={styles.quickActionsBar}>
+        <View style={styles.mapActionsRow}>
           <TouchableOpacity
             onPress={() => setShowEvidenceModal(true)}
-            activeOpacity={0.8}
-            style={[styles.quickActionBtn, styles.evidenceBtn]}
+            style={styles.mapActionBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Open camera viewfinder preview"
           >
-            <Text style={styles.quickActionIcon}>🎥</Text>
-            <Text style={styles.quickActionLabel}>Evidence</Text>
+            <Ionicons name="videocam-outline" size={18} color={Colors.textPrimary} />
+            <Text style={styles.mapActionText}>Camera</Text>
           </TouchableOpacity>
-
           <TouchableOpacity
             onPress={() => setShowLiveShareModal(true)}
-            activeOpacity={0.8}
-            style={[styles.quickActionBtn, styles.liveShareBtn]}
+            style={styles.mapActionBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Share location"
           >
-            <Text style={styles.quickActionIcon}>📡</Text>
-            <Text style={styles.quickActionLabel}>Send Location</Text>
+            <Ionicons name="share-outline" size={18} color={Colors.primary} />
+            <Text style={styles.mapActionText}>Send location</Text>
           </TouchableOpacity>
-
           <TouchableOpacity
             onPress={() => setShowHazardModal(true)}
-            activeOpacity={0.8}
-            style={[styles.quickActionBtn, styles.pinHazardBtn]}
+            style={styles.mapActionBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Pin safety observation on map"
           >
-            <Text style={styles.quickActionIcon}>📍</Text>
-            <Text style={styles.quickActionLabel}>Pin Zone</Text>
+            <Ionicons name="pin-outline" size={18} color={Colors.warning} />
+            <Text style={styles.mapActionText}>Pin zone</Text>
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* 3-Second Cancellation Modal */}
+      {/* Subtle version footer — long-press opens hidden Diagnostics & Dev Simulators */}
+      <TouchableOpacity
+        onLongPress={() => setShowDiagnostics(true)}
+        delayLongPress={600}
+        style={styles.versionFooter}
+        accessibilityRole="button"
+        accessibilityLabel={`Citizen Safety version ${APP_VERSION}. Long press to open diagnostics`}
+      >
+        <Text style={styles.versionText}>
+          Citizen Safety v{APP_VERSION} (runtime {APP_RUNTIME_VERSION})
+        </Text>
+      </TouchableOpacity>
+
+      {/* 3-second cancel countdown modal */}
       <Modal visible={showCountdown} transparent animationType="fade">
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>🚨 SOS TRIGGERED</Text>
+          <View style={styles.modalCard}>
+            <Ionicons name="warning" size={36} color={Colors.emergency} />
+            <Text style={styles.modalTitle}>SOS armed</Text>
             <Text style={styles.modalSub}>
-              Broadcasting incident & live coordinates to your guardians in:
+              Sending emergency alert to your guardians in:
             </Text>
-
             <View style={styles.countdownBadge}>
-              <Text style={styles.countdownNumber}>{countdownSeconds}</Text>
-              <Text style={styles.countdownUnit}>SEC</Text>
+              <Text style={styles.countdownNum}>{countdownSeconds}</Text>
+              <Text style={styles.countdownUnit}>sec</Text>
             </View>
-
             <View style={styles.modalActions}>
-              <TouchableOpacity onPress={cancelCountdownModal} style={styles.cancelBtn}>
-                <Text style={styles.cancelBtnText}>CANCEL ALERT</Text>
+              <TouchableOpacity
+                onPress={cancelCountdownModal}
+                style={styles.modalCancelBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Cancel SOS alert"
+              >
+                <Text style={styles.modalCancelText}>Cancel alert</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
                   cancelCountdownModal();
-                  fireSOSAlert("manual");
+                  void fireSOSAlertRef.current("manual");
                 }}
-                style={styles.sendNowBtn}
+                style={styles.modalSendBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Send SOS alert immediately"
               >
-                <Text style={styles.sendNowBtnText}>SEND NOW ⚡</Text>
+                <Text style={styles.modalSendText}>Send now</Text>
               </TouchableOpacity>
             </View>
           </View>
         </View>
       </Modal>
 
-      {/* bSafe Emergency Evidence Camera Viewfinder Modal */}
       <EvidenceRecorderModal
         visible={showEvidenceModal}
         onClose={() => setShowEvidenceModal(false)}
         incidentId={activeIncident?.id}
-        latitude={location?.latitude || 28.6139}
-        longitude={location?.longitude || 77.2090}
+        latitude={gpsAllowed ? location?.latitude : null}
+        longitude={gpsAllowed ? location?.longitude : null}
       />
 
-      {/* Real-Time Trusted Network Live Share & Trace Modal */}
       <LiveShareModal
         visible={showLiveShareModal}
         onClose={() => setShowLiveShareModal(false)}
+        latitude={gpsAllowed ? location?.latitude : null}
+        longitude={gpsAllowed ? location?.longitude : null}
         incidentId={activeIncident?.id}
-        isSosActive={!!activeIncident && activeIncident.status !== "resolved"}
+        isSosActive={Boolean(activeIncident && activeIncident.status !== "resolved")}
         locationTrail={locationTrail}
-        latitude={location?.latitude || 28.6139}
-        longitude={location?.longitude || 77.2090}
       />
 
       <ReportHazardModal
         visible={showHazardModal}
         onClose={() => setShowHazardModal(false)}
-        latitude={location?.latitude || 28.6139}
-        longitude={location?.longitude || 77.2090}
-        onHazardReported={(hazard) => setSafetyZones((prev) => [hazard, ...prev])}
+        latitude={gpsAllowed ? location?.latitude : null}
+        longitude={gpsAllowed ? location?.longitude : null}
+        onHazardReported={(newHazard) => setSafetyZones((prev) => [newHazard, ...prev])}
+      />
+
+      <DiagnosticsModal
+        visible={showDiagnostics}
+        onClose={() => setShowDiagnostics(false)}
       />
     </ScrollView>
   );
 }
 
+const StatusChip: React.FC<{
+  icon: keyof typeof Ionicons.glyphMap;
+  label: string;
+  tone: "ok" | "warn";
+}> = ({ icon, label, tone }) => (
+  <View style={[styles.chip, tone === "ok" ? styles.chipOk : styles.chipWarn]}>
+    <Ionicons name={icon} size={14} color={tone === "ok" ? Colors.primary : Colors.warning} />
+    <Text style={[styles.chipText, tone === "ok" ? styles.chipTextOk : styles.chipTextWarn]}>
+      {label}
+    </Text>
+  </View>
+);
+
+const QuickTile: React.FC<{
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  subtitle: string;
+  onPress: () => void;
+}> = ({ icon, title, subtitle, onPress }) => (
+  <TouchableOpacity
+    onPress={onPress}
+    style={styles.quickCard}
+    activeOpacity={0.8}
+    accessibilityRole="button"
+    accessibilityLabel={`${title}. ${subtitle}`}
+  >
+    <Ionicons name={icon} size={22} color={Colors.primary} />
+    <Text style={styles.quickTitle}>{title}</Text>
+    <Text style={styles.quickSub}>{subtitle}</Text>
+  </TouchableOpacity>
+);
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#080d1a"
-  },
+  container: { flex: 1, backgroundColor: Colors.background },
   contentContainer: {
-    paddingHorizontal: 16,
-    paddingTop: 54,
-    paddingBottom: 40
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 52,
+    paddingBottom: Spacing.xxl,
+    gap: Spacing.lg,
   },
   headerRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    alignItems: "center"
-  },
-  brandContainer: {
-    flexDirection: "row",
     alignItems: "center",
-    gap: 6
   },
-  shieldIcon: {
-    fontSize: 20
-  },
+  brandRow: { flexDirection: "row", alignItems: "center", gap: Spacing.md },
   brandTitle: {
-    color: "#ec4899",
+    color: Colors.textPrimary,
     fontSize: 18,
-    fontWeight: "900"
-  },
-  guardiansLink: {
-    paddingVertical: 4,
-    paddingHorizontal: 8
-  },
-  guardiansLinkText: {
-    color: "#38bdf8",
-    fontSize: 14,
-    fontWeight: "700"
-  },
-  greetingTitle: {
-    color: "#FFFFFF",
-    fontSize: 24,
     fontWeight: "800",
-    marginTop: 6,
-    marginBottom: 14
+    fontFamily: FontFamily.heading,
   },
-  simulatorCard: {
-    backgroundColor: "#0d1527",
+  greetingSub: { color: Colors.textSecondary, fontSize: 13, fontFamily: FontFamily.body },
+  iconHeaderBtn: {
+    width: TouchTarget.min,
+    height: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surfaceMuted,
     borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 14
-  },
-  simulatorHeader: {
-    color: "#ec4899",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 0.5,
-    marginBottom: 10
-  },
-  simulatorRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center"
-  },
-  toggleGroup: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6
-  },
-  redDot: { fontSize: 12 },
-  greenDot: { fontSize: 12 },
-  toggleLabel: {
-    color: "#94a3b8",
-    fontSize: 12,
-    fontWeight: "600"
-  },
-  statusBanner: {
-    backgroundColor: "#072026",
-    borderWidth: 1,
-    borderColor: "#0f766e",
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 20
-  },
-  offlineBanner: {
-    backgroundColor: "#451a03",
-    borderColor: "#d97706"
-  },
-  activeBanner: {
-    backgroundColor: "#450a0a",
-    borderColor: "#dc2626"
-  },
-  ackBanner: {
-    backgroundColor: "#022c22",
-    borderColor: "#059669"
-  },
-  statusRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8
-  },
-  statusGreenDot: { fontSize: 14 },
-  statusTitle: {
-    color: "#ffffff",
-    fontSize: 16,
-    fontWeight: "800"
-  },
-  bannerTitle: {
-    color: "#ffffff",
-    fontSize: 15,
-    fontWeight: "800"
-  },
-  statusSub: {
-    color: "#94a3b8",
-    fontSize: 12,
-    marginTop: 4
-  },
-  bannerSub: {
-    color: "#cbd5e1",
-    fontSize: 12,
-    marginTop: 4
-  },
-  sosContainer: {
+    borderColor: Colors.border,
     alignItems: "center",
     justifyContent: "center",
-    marginVertical: 12
   },
-  sosButton: {
-    width: 220,
-    height: 220,
-    borderRadius: 110,
-    backgroundColor: "#ef4444",
-    justifyContent: "center",
-    alignItems: "center",
-    shadowColor: "#ef4444",
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.75,
-    shadowRadius: 20,
-    elevation: 15,
-    overflow: "hidden"
-  },
-  progressFill: {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    bottom: 0,
-    backgroundColor: "rgba(255, 255, 255, 0.3)"
-  },
-  sosContent: {
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  sosTitle: {
-    color: "#FFFFFF",
-    fontSize: 44,
-    fontWeight: "900",
-    letterSpacing: 2
-  },
-  sosSubtitle: {
-    color: "#fecaca",
-    fontSize: 10,
-    fontWeight: "800",
-    marginTop: 4,
-    letterSpacing: 0.5
-  },
-  resolveBtn: {
-    backgroundColor: "#064e3b",
-    paddingVertical: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#34d399",
-    alignItems: "center",
-    marginVertical: 12
-  },
-  resolveBtnText: {
-    color: "#d1fae5",
-    fontWeight: "800",
-    fontSize: 14
-  },
-  activeSosActionsBox: {
-    marginVertical: 8,
-    gap: 8
-  },
-  sosShareRow: {
+  readinessGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
+  chip: {
     flexDirection: "row",
-    gap: 10
-  },
-  sosDirectBtn: {
-    flex: 1,
-    paddingVertical: 13,
-    borderRadius: 14,
     alignItems: "center",
-    justifyContent: "center"
-  },
-  sosSmsDirectBtn: {
-    backgroundColor: "#0369a1"
-  },
-  sosCallDirectBtn: {
-    backgroundColor: "#b91c1c"
-  },
-  sosWaDirectBtn: {
-    backgroundColor: "#15803d"
-  },
-  callModePill: {
-    backgroundColor: "#1e293b",
-    borderWidth: 1,
-    borderColor: "#334155",
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 10
-  },
-  callModePillText: {
-    color: "#38bdf8",
-    fontSize: 11,
-    fontWeight: "800"
-  },
-  sosDirectBtnText: {
-    color: "#ffffff",
-    fontWeight: "900",
-    fontSize: 13
-  },
-  quickGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    justifyContent: "space-between",
-    marginVertical: 14,
-    gap: 10
-  },
-  quickCard: {
-    width: "48%",
-    backgroundColor: "#0d1527",
-    borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 18,
-    padding: 16,
-    minHeight: 100
-  },
-  cardIcon: {
-    fontSize: 22,
-    marginBottom: 8
-  },
-  cardTitle: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "800",
-    marginBottom: 4
-  },
-  cardSub: {
-    color: "#64748b",
-    fontSize: 12
-  },
-  radarSection: {
-    marginTop: 10,
-    marginBottom: 20
-  },
-  radarHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 6
-  },
-  radarTitle: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "800"
-  },
-  offlineManageBtn: {
-    backgroundColor: "#1e3a8a",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: "#38bdf8"
-  },
-  offlineManageBtnText: {
-    color: "#38bdf8",
-    fontSize: 12,
-    fontWeight: "800"
-  },
-  activeBadge: {
-    backgroundColor: "#0284c7",
-    paddingHorizontal: 10,
-    paddingVertical: 3,
-    borderRadius: 12
-  },
-  activeBadgeText: {
-    color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "700"
-  },
-  coordText: {
-    color: "#94a3b8",
-    fontSize: 13,
-    marginTop: 2
-  },
-  accuracyText: {
-    color: "#64748b",
-    fontSize: 12,
-    marginTop: 2,
-    marginBottom: 12
-  },
-  radarMapBox: {
-    backgroundColor: "#0c1a30",
-    borderWidth: 1,
-    borderColor: "#1e3a8a",
-    borderRadius: 20,
-    paddingVertical: 32,
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  mapPin: {
-    fontSize: 28,
-    marginBottom: 6
-  },
-  mapTrackingTitle: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "800"
-  },
-  mapTrackingSub: {
-    color: "#64748b",
-    fontSize: 12,
-    marginTop: 4
-  },
-  quickActionsBar: {
-    flexDirection: "row",
-    gap: 8,
-    marginTop: 12,
-    marginBottom: 16
-  },
-  quickActionBtn: {
-    flex: 1,
-    paddingVertical: 12,
-    paddingHorizontal: 8,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1
-  },
-  evidenceBtn: {
-    backgroundColor: "#1e1b4b",
-    borderColor: "#6366f1"
-  },
-  liveShareBtn: {
-    backgroundColor: "#082f49",
-    borderColor: "#0284c7"
-  },
-  pinHazardBtn: {
-    backgroundColor: "#311029",
-    borderColor: "#ec4899"
-  },
-  quickActionIcon: {
-    fontSize: 18,
-    marginBottom: 4
-  },
-  quickActionLabel: {
-    color: "#FFFFFF",
-    fontSize: 11,
-    fontWeight: "800",
-    textAlign: "center"
-  },
-  safetyScoreCard: {
-    backgroundColor: "#0d1527",
-    borderWidth: 1,
-    borderColor: "#1e3a8a",
-    borderRadius: 18,
-    padding: 16,
-    marginBottom: 10
-  },
-  safetyScoreHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 8
-  },
-  safetyScoreTag: {
-    color: "#38bdf8",
-    fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 0.5
-  },
-  safetyScoreTitle: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "800",
-    marginTop: 2
-  },
-  scoreBadgeCircle: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    backgroundColor: "#064e3b",
-    paddingHorizontal: 12,
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
     paddingVertical: 6,
-    borderRadius: 14,
+    borderRadius: Radii.pill,
     borderWidth: 1,
-    borderColor: "#10b981"
   },
-  scoreBadgeNum: {
-    color: "#34d399",
-    fontSize: 20,
-    fontWeight: "900"
+  chipOk: { backgroundColor: Colors.primarySoft, borderColor: Colors.primaryBorder },
+  chipWarn: { backgroundColor: Colors.warningSoft, borderColor: Colors.warningBorder },
+  chipText: { fontSize: 12, fontWeight: "700" },
+  chipTextOk: { color: Colors.primary },
+  chipTextWarn: { color: Colors.warning },
+  degradedCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: Spacing.sm,
+    backgroundColor: Colors.warningSoft,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
   },
-  scoreBadgeMax: {
-    color: "#a7f3d0",
-    fontSize: 11,
-    fontWeight: "700"
+  degradedTitle: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700" },
+  degradedText: { color: Colors.textPrimary, fontSize: 12, flex: 1, lineHeight: 17 },
+  degradedSub: { color: Colors.textSecondary, fontSize: 12, marginTop: 2 },
+  degradedBtns: { flexDirection: "row", gap: Spacing.sm, marginTop: Spacing.sm },
+  degradedBtnPrimary: {
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.warning,
+    justifyContent: "center",
   },
-  safetyScoreSummary: {
-    color: "#94a3b8",
-    fontSize: 12,
-    lineHeight: 16,
-    marginBottom: 12
+  degradedBtnPrimaryText: { color: Colors.background, fontSize: 12, fontWeight: "800" },
+  degradedBtnSecondary: {
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    justifyContent: "center",
   },
-  safetyParamGrid: {
+  degradedBtnSecondaryText: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700" },
+  activeSection: { gap: Spacing.md },
+  activeActionsRow: { flexDirection: "row", gap: Spacing.sm },
+  activeActionBtn: {
+    flex: 1.3,
+    minHeight: TouchTarget.large,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  activeActionPrimaryText: { color: Colors.textOnPrimary, fontSize: 13, fontWeight: "800" },
+  activeActionSecondaryBtn: {
+    flex: 1,
+    minHeight: TouchTarget.large,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  activeActionSecondaryText: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700" },
+  modeCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.md,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+  },
+  modeTextWrap: { flex: 1 },
+  modeTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: "700" },
+  modeSub: { color: Colors.textSecondary, fontSize: 12, marginTop: 2 },
+  modePill: {
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    justifyContent: "center",
+  },
+  modePillText: { color: Colors.primary, fontSize: 12, fontWeight: "700" },
+  quickGrid: { flexDirection: "row", flexWrap: "wrap", gap: Spacing.sm },
+  quickCard: {
+    width: "48.6%",
+    minHeight: 88,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+    justifyContent: "center",
+    gap: Spacing.xs,
+  },
+  quickTitle: {
+    color: Colors.textPrimary,
+    fontSize: 14,
+    fontWeight: "700",
+    fontFamily: FontFamily.heading,
+  },
+  quickSub: { color: Colors.textSecondary, fontSize: 12 },
+  sectionBlock: { gap: Spacing.sm },
+  sectionHeaderRow: {
     flexDirection: "row",
     justifyContent: "space-between",
-    backgroundColor: "#090e1d",
-    padding: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#1e293b"
+    alignItems: "center",
   },
-  paramItem: {
-    alignItems: "center"
-  },
-  paramEmoji: {
-    fontSize: 14
-  },
-  paramLabel: {
-    color: "#64748b",
-    fontSize: 9,
+  sectionTitle: {
+    color: Colors.textPrimary,
+    fontSize: 17,
     fontWeight: "700",
-    marginTop: 2
+    fontFamily: FontFamily.heading,
   },
-  paramVal: {
-    color: "#FFFFFF",
-    fontSize: 11,
-    fontWeight: "800",
-    marginTop: 1
+  offlineLinkBtn: {
+    minHeight: TouchTarget.min,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
   },
+  offlineLinkText: { color: Colors.primary, fontSize: 12, fontWeight: "700" },
+  liveShareRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+  },
+  liveShareTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: "700" },
+  liveShareSub: { color: Colors.textSecondary, fontSize: 12, marginTop: 2 },
+  localityRow: { flexDirection: "row", alignItems: "center", gap: Spacing.xs },
+  localityText: { color: Colors.textSecondary, fontSize: 13, fontWeight: "600" },
+  mapActionsRow: { flexDirection: "row", gap: Spacing.sm },
+  mapActionBtn: {
+    flex: 1,
+    minHeight: TouchTarget.min,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.control,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  mapActionText: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700" },
+  versionFooter: {
+    minHeight: TouchTarget.min,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingVertical: Spacing.sm,
+  },
+  versionText: { color: Colors.textSecondary, fontSize: 12 },
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(3, 7, 18, 0.85)",
-    justifyContent: "center",
+    backgroundColor: Colors.overlay,
     alignItems: "center",
-    padding: 24
+    justifyContent: "center",
+    padding: Spacing.lg,
   },
-  modalContent: {
+  modalCard: {
     width: "100%",
-    maxWidth: 340,
-    backgroundColor: "#0d1527",
-    borderRadius: 24,
+    maxWidth: 360,
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: Radii.modal,
     borderWidth: 2,
-    borderColor: "#ef4444",
-    padding: 24,
-    alignItems: "center"
+    borderColor: Colors.emergencyBorder,
+    padding: Spacing.xl,
+    alignItems: "center",
+    gap: Spacing.md,
   },
   modalTitle: {
-    color: "#ef4444",
+    color: Colors.textPrimary,
     fontSize: 22,
-    fontWeight: "900",
-    marginBottom: 8
-  },
-  modalSub: {
-    color: "#94a3b8",
-    fontSize: 13,
-    textAlign: "center",
-    marginBottom: 20
-  },
-  countdownBadge: {
-    width: 90,
-    height: 90,
-    borderRadius: 45,
-    backgroundColor: "#7f1d1d",
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 24,
-    borderWidth: 3,
-    borderColor: "#ef4444"
-  },
-  countdownNumber: {
-    color: "#FFFFFF",
-    fontSize: 36,
-    fontWeight: "900"
-  },
-  countdownUnit: {
-    color: "#fecaca",
-    fontSize: 10,
-    fontWeight: "700"
-  },
-  modalActions: {
-    flexDirection: "row",
-    gap: 12,
-    width: "100%"
-  },
-  cancelBtn: {
-    flex: 1,
-    backgroundColor: "#334155",
-    paddingVertical: 12,
-    borderRadius: 14,
-    alignItems: "center"
-  },
-  cancelBtnText: {
-    color: "#FFFFFF",
-    fontWeight: "700",
-    fontSize: 13
-  },
-  sendNowBtn: {
-    flex: 1,
-    backgroundColor: "#ef4444",
-    paddingVertical: 12,
-    borderRadius: 14,
-    alignItems: "center"
-  },
-  sendNowBtnText: {
-    color: "#FFFFFF",
     fontWeight: "800",
-    fontSize: 13
+    fontFamily: FontFamily.heading,
   },
-  signOutHeaderBtn: {
-    backgroundColor: "#1e293b",
-    borderWidth: 1,
-    borderColor: "#334155",
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-  },
-  signOutHeaderBtnText: {
-    color: "#fca5a5",
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  liveShareToggleRow: {
-    flexDirection: "row",
+  modalSub: { color: Colors.textSecondary, fontSize: 14, textAlign: "center" },
+  countdownBadge: {
+    width: 100,
+    height: 100,
+    borderRadius: 50,
+    backgroundColor: Colors.emergencySoft,
+    borderWidth: 3,
+    borderColor: Colors.emergency,
     alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#0d1527",
+    justifyContent: "center",
+  },
+  countdownNum: { color: Colors.textPrimary, fontSize: 40, fontWeight: "900" },
+  countdownUnit: { color: Colors.emergency, fontSize: 12, fontWeight: "700" },
+  modalActions: { flexDirection: "row", gap: Spacing.sm, width: "100%" },
+  modalCancelBtn: {
+    flex: 1,
+    minHeight: TouchTarget.large,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
     borderWidth: 1,
-    borderColor: "#1e293b",
-    borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginBottom: 10,
+    borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  liveShareToggleTitle: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "700",
+  modalCancelText: { color: Colors.textPrimary, fontSize: 14, fontWeight: "700" },
+  modalSendBtn: {
+    flex: 1,
+    minHeight: TouchTarget.large,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.emergency,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  liveShareToggleSub: {
-    color: "#94a3b8",
-    fontSize: 11,
-    marginTop: 2,
-  }
+  modalSendText: { color: Colors.textOnEmergency, fontSize: 14, fontWeight: "800" },
 });

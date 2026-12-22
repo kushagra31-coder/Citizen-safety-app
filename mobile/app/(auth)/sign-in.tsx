@@ -1,18 +1,20 @@
 import React, { useState } from "react";
 import {
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  StyleSheet,
   ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
+  SafeAreaView,
   ScrollView,
-  SafeAreaView
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import { useAuth } from "../../src/context/AuthContext";
 import { validateEmailInput, validatePhoneInput, validateSafeText } from "../../src/utils/validation";
+import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
 export default function SignInScreen() {
   const { signIn, signUp, loginAsDemo } = useAuth();
@@ -23,26 +25,18 @@ export default function SignInScreen() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
-
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
 
   const validateForm = (): { email: string; displayName: string; phoneNumber: string } | null => {
     setErrorMessage(null);
-
     const emailCheck = validateEmailInput(email);
     if (!emailCheck.valid) {
       setErrorMessage(emailCheck.error || "Please enter a valid email address.");
       return null;
     }
-
-    if (!password) {
-      setErrorMessage("Password is required.");
-      return null;
-    }
-
-    if (password.length < (isSignUp ? 8 : 6)) {
+    if (!password || password.length < (isSignUp ? 8 : 6)) {
       setErrorMessage(
         isSignUp
           ? "Password must be at least 8 characters with letters and numbers."
@@ -50,143 +44,107 @@ export default function SignInScreen() {
       );
       return null;
     }
-
     if (isSignUp) {
       if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
         setErrorMessage("Password must include at least one letter and one number.");
         return null;
       }
-
-      const nameCheck = validateSafeText(displayName, "Full Name", { minLen: 2, maxLen: 80 });
+      const nameCheck = validateSafeText(displayName, "Full name", { minLen: 2, maxLen: 80 });
       if (!nameCheck.valid) {
         setErrorMessage(nameCheck.error || "Enter a valid full name.");
         return null;
       }
-
       const phoneCheck = validatePhoneInput(phoneNumber);
       if (!phoneCheck.valid) {
-        setErrorMessage(phoneCheck.error || "Enter a valid 10-digit mobile number or +country code.");
+        setErrorMessage(phoneCheck.error || "Enter a valid mobile number.");
         return null;
       }
-
       if (password !== confirmPassword) {
         setErrorMessage("Passwords do not match.");
         return null;
       }
-
       return {
         email: emailCheck.normalized,
         displayName: nameCheck.normalized,
         phoneNumber: phoneCheck.normalized,
       };
     }
-
-    return {
-      email: emailCheck.normalized,
-      displayName: displayName.trim(),
-      phoneNumber: phoneNumber.trim(),
-    };
+    return { email: emailCheck.normalized, displayName: displayName.trim(), phoneNumber: phoneNumber.trim() };
   };
 
   const handleSubmit = async () => {
     const validated = validateForm();
     if (!validated) return;
-
     setLoading(true);
     setErrorMessage(null);
     setInfoMessage(null);
-
     try {
       if (isSignUp) {
         const res = await signUp(validated.email, password, validated.displayName, validated.phoneNumber);
         if (res.error) {
-          if (res.error.toLowerCase().includes("fetch") || res.error.toLowerCase().includes("network")) {
-            setErrorMessage("Cloud Supabase is not connected. Tap 'Continue as Demo User' below to test all features locally.");
-          } else {
-            setErrorMessage(res.error);
-          }
+          setErrorMessage(res.error);
         } else if (res.needsEmailConfirmation) {
-          setInfoMessage("Account created! Check your email to confirm before signing in (or turn off Confirm Email in Supabase Auth).");
+          setInfoMessage("Account created. Confirm your email before signing in.");
           setIsSignUp(false);
         }
       } else {
         const res = await signIn(validated.email, password);
-        if (res.error) {
-          if (res.error.toLowerCase().includes("fetch") || res.error.toLowerCase().includes("network")) {
-            setErrorMessage("Cloud Supabase is not connected. Tap 'Continue as Demo User' below to test all features locally.");
-          } else {
-            setErrorMessage(res.error);
-          }
-        }
+        if (res.error) setErrorMessage(res.error);
       }
     } catch (err: any) {
-      const msg = err.message || "";
-      if (msg.toLowerCase().includes("fetch") || msg.toLowerCase().includes("network")) {
-        setErrorMessage("Cloud Supabase is not connected. Tap 'Continue as Demo User' below to test all features locally.");
-      } else {
-        setErrorMessage(msg || "Authentication failed. Please try again.");
-      }
+      setErrorMessage(err?.message || "Authentication failed.");
     } finally {
       setLoading(false);
     }
   };
 
-  const toggleMode = () => {
-    setIsSignUp(!isSignUp);
-    setErrorMessage(null);
-  };
-
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
           <View style={styles.headerContainer}>
             <View style={styles.badgeContainer}>
-              <Text style={styles.badgeText}>🛡️ CITIZEN SAFETY</Text>
+              <Ionicons name="shield-checkmark" size={16} color={Colors.primary} />
+              <Text style={styles.badgeText}>Citizen Safety</Text>
             </View>
-            <Text style={styles.titleText}>
-              {isSignUp ? "Create Your Account" : "Welcome Back"}
-            </Text>
+            <Text style={styles.titleText}>{isSignUp ? "Create your account" : "Welcome back"}</Text>
             <Text style={styles.subtitleText}>
               {isSignUp
-                ? "Register to enable verified emergency response & guardian network"
-                : "Sign in to access your protection dashboard & safety triggers"}
+                ? "Register to enable cloud incidents, guardian invites, and push alerts."
+                : "Sign in to access protection controls and linked guardians."}
             </Text>
           </View>
 
           <View style={styles.cardContainer}>
             {infoMessage ? (
               <View style={styles.infoBox}>
-                <Text style={styles.infoText}>✅ {infoMessage}</Text>
+                <Ionicons name="checkmark-circle-outline" size={16} color={Colors.primary} />
+                <Text style={styles.infoText}>{infoMessage}</Text>
               </View>
             ) : null}
 
             {errorMessage ? (
               <View style={styles.errorBox}>
-                <Text style={styles.errorText}>⚠️ {errorMessage}</Text>
+                <Ionicons name="alert-circle-outline" size={16} color={Colors.warning} />
+                <Text style={styles.errorText}>{errorMessage}</Text>
               </View>
             ) : null}
 
             {isSignUp ? (
               <>
-                <Text style={styles.inputLabel}>Full Name</Text>
+                <Text style={styles.inputLabel}>Full name</Text>
                 <TextInput
                   style={styles.input}
-                  placeholder="e.g. Jane Doe"
-                  placeholderTextColor="#64748b"
+                  placeholder="Your name"
+                  placeholderTextColor={Colors.textSecondary}
                   value={displayName}
                   onChangeText={setDisplayName}
-                  autoCapitalize="words"
                 />
-
-                <Text style={styles.inputLabel}>Phone Number (Optional)</Text>
+                <Text style={styles.inputLabel}>Phone number</Text>
                 <TextInput
                   style={styles.input}
-                  placeholder="e.g. +91 9876543210"
-                  placeholderTextColor="#64748b"
+                  placeholder="+91 98765 43210"
+                  placeholderTextColor={Colors.textSecondary}
                   value={phoneNumber}
                   onChangeText={setPhoneNumber}
                   keyboardType="phone-pad"
@@ -194,11 +152,11 @@ export default function SignInScreen() {
               </>
             ) : null}
 
-            <Text style={styles.inputLabel}>Email Address *</Text>
+            <Text style={styles.inputLabel}>Email address</Text>
             <TextInput
               style={styles.input}
-              placeholder="user@example.com"
-              placeholderTextColor="#64748b"
+              placeholder="name@example.com"
+              placeholderTextColor={Colors.textSecondary}
               value={email}
               onChangeText={setEmail}
               keyboardType="email-address"
@@ -206,11 +164,11 @@ export default function SignInScreen() {
               autoCorrect={false}
             />
 
-            <Text style={styles.inputLabel}>Password *</Text>
+            <Text style={styles.inputLabel}>Password</Text>
             <TextInput
               style={styles.input}
-              placeholder="••••••••"
-              placeholderTextColor="#64748b"
+              placeholder="Password"
+              placeholderTextColor={Colors.textSecondary}
               value={password}
               onChangeText={setPassword}
               secureTextEntry
@@ -219,11 +177,11 @@ export default function SignInScreen() {
 
             {isSignUp ? (
               <>
-                <Text style={styles.inputLabel}>Confirm Password *</Text>
+                <Text style={styles.inputLabel}>Confirm password</Text>
                 <TextInput
                   style={styles.input}
-                  placeholder="••••••••"
-                  placeholderTextColor="#64748b"
+                  placeholder="Confirm password"
+                  placeholderTextColor={Colors.textSecondary}
                   value={confirmPassword}
                   onChangeText={setConfirmPassword}
                   secureTextEntry
@@ -234,45 +192,52 @@ export default function SignInScreen() {
 
             <TouchableOpacity
               style={[styles.submitButton, loading && styles.disabledButton]}
-              onPress={handleSubmit}
+              onPress={() => void handleSubmit()}
               disabled={loading}
-              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={isSignUp ? "Create account" : "Sign in"}
             >
               {loading ? (
-                <ActivityIndicator color="#0f172a" />
+                <ActivityIndicator color={Colors.textOnPrimary} />
               ) : (
                 <Text style={styles.submitButtonText}>
-                  {isSignUp ? "Create Safety Account" : "Sign In to Dashboard"}
+                  {isSignUp ? "Create account" : "Sign in"}
                 </Text>
               )}
             </TouchableOpacity>
 
-            <TouchableOpacity style={styles.toggleButton} onPress={toggleMode}>
+            <TouchableOpacity
+              style={styles.toggleButton}
+              onPress={() => {
+                setIsSignUp((v) => !v);
+                setErrorMessage(null);
+              }}
+              accessibilityRole="button"
+            >
               <Text style={styles.toggleText}>
-                {isSignUp ? (
-                  <>
-                    Already have an account? <Text style={styles.toggleHighlight}>Sign In</Text>
-                  </>
-                ) : (
-                  <>
-                    Don't have an account? <Text style={styles.toggleHighlight}>Sign Up</Text>
-                  </>
-                )}
+                {isSignUp ? "Already have an account? " : "Need an account? "}
+                <Text style={styles.toggleHighlight}>{isSignUp ? "Sign in" : "Sign up"}</Text>
               </Text>
             </TouchableOpacity>
 
             <View style={styles.dividerContainer}>
               <View style={styles.dividerLine} />
-              <Text style={styles.dividerText}>LOCAL TEST MODE</Text>
+              <Text style={styles.dividerText}>Local demo</Text>
               <View style={styles.dividerLine} />
             </View>
 
             <TouchableOpacity
               style={styles.demoButton}
-              onPress={() => loginAsDemo(displayName.trim() || "Demo Citizen", email.trim() || "demo@citizensafety.local")}
-              activeOpacity={0.8}
+              onPress={() =>
+                loginAsDemo(displayName.trim() || "Demo user", email.trim() || "demo@local.invalid")
+              }
+              accessibilityRole="button"
+              accessibilityLabel="Continue in local demo mode without cloud sync"
             >
-              <Text style={styles.demoButtonText}>⚡ Continue as Demo User (Bypass Cloud Auth)</Text>
+              <Text style={styles.demoButtonText}>Continue in demo mode (local only)</Text>
+              <Text style={styles.demoButtonSub}>
+                Server invites, journey sync, and FCM push are disabled in demo mode.
+              </Text>
             </TouchableOpacity>
           </View>
         </ScrollView>
@@ -282,163 +247,111 @@ export default function SignInScreen() {
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: "#090e1d",
-  },
-  flex: {
-    flex: 1,
-  },
+  safeArea: { flex: 1, backgroundColor: Colors.background },
+  flex: { flex: 1 },
   scrollContent: {
-    paddingHorizontal: 24,
-    paddingVertical: 32,
+    paddingHorizontal: Spacing.xl,
+    paddingVertical: Spacing.xxl,
     justifyContent: "center",
     minHeight: "100%",
   },
-  headerContainer: {
-    alignItems: "center",
-    marginBottom: 28,
-  },
+  headerContainer: { alignItems: "center", marginBottom: Spacing.xl },
   badgeContainer: {
-    backgroundColor: "#1e293b",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 16,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+    backgroundColor: Colors.surfaceMuted,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.xs,
+    borderRadius: Radii.pill,
     borderWidth: 1,
-    borderColor: "#334155",
-    marginBottom: 16,
+    borderColor: Colors.border,
+    marginBottom: Spacing.md,
   },
-  badgeText: {
-    color: "#38bdf8",
-    fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 1,
-  },
+  badgeText: { color: Colors.primary, fontSize: 13, fontWeight: "700" },
   titleText: {
-    color: "#f8fafc",
+    color: Colors.textPrimary,
     fontSize: 26,
     fontWeight: "800",
+    fontFamily: FontFamily.heading,
     textAlign: "center",
-    marginBottom: 8,
   },
   subtitleText: {
-    color: "#94a3b8",
+    color: Colors.textSecondary,
     fontSize: 14,
     textAlign: "center",
     lineHeight: 20,
-    paddingHorizontal: 8,
+    marginTop: Spacing.xs,
   },
   cardContainer: {
-    backgroundColor: "#0f172a",
-    borderRadius: 16,
-    padding: 24,
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: Radii.panel,
+    padding: Spacing.xl,
     borderWidth: 1,
-    borderColor: "#1e293b",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
+    borderColor: Colors.border,
+    gap: Spacing.xs,
   },
   errorBox: {
-    backgroundColor: "rgba(239, 68, 68, 0.15)",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+    backgroundColor: Colors.warningSoft,
     borderWidth: 1,
-    borderColor: "#ef4444",
-    borderRadius: 8,
-    padding: 12,
-    marginBottom: 16,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.control,
+    padding: Spacing.md,
+    marginBottom: Spacing.sm,
   },
-  errorText: {
-    color: "#fca5a5",
-    fontSize: 13,
-    lineHeight: 18,
-  },
+  errorText: { color: Colors.textPrimary, fontSize: 13, flex: 1 },
   infoBox: {
-    backgroundColor: "rgba(16, 185, 129, 0.14)",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+    backgroundColor: Colors.primarySoft,
     borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.4)",
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 16,
+    borderColor: Colors.primaryBorder,
+    borderRadius: Radii.control,
+    padding: Spacing.md,
+    marginBottom: Spacing.sm,
   },
-  infoText: {
-    color: "#6ee7b7",
-    fontSize: 13,
-    fontWeight: "600",
-    lineHeight: 18,
-  },
-  inputLabel: {
-    color: "#cbd5e1",
-    fontSize: 13,
-    fontWeight: "600",
-    marginBottom: 6,
-    marginTop: 10,
-  },
+  infoText: { color: Colors.textPrimary, fontSize: 13, flex: 1 },
+  inputLabel: { color: Colors.textSecondary, fontSize: 13, fontWeight: "600", marginTop: Spacing.sm },
   input: {
-    backgroundColor: "#1e293b",
+    minHeight: TouchTarget.min,
+    backgroundColor: Colors.backgroundDeep,
     borderWidth: 1,
-    borderColor: "#334155",
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    color: "#f8fafc",
+    borderColor: Colors.border,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.md,
+    color: Colors.textPrimary,
     fontSize: 15,
   },
   submitButton: {
-    backgroundColor: "#38bdf8",
-    borderRadius: 10,
-    paddingVertical: 14,
+    minHeight: TouchTarget.large,
+    backgroundColor: Colors.primary,
+    borderRadius: Radii.control,
     alignItems: "center",
-    marginTop: 24,
+    justifyContent: "center",
+    marginTop: Spacing.lg,
   },
-  disabledButton: {
-    opacity: 0.6,
-  },
-  submitButtonText: {
-    color: "#0f172a",
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  toggleButton: {
-    marginTop: 20,
-    alignItems: "center",
-  },
-  toggleText: {
-    color: "#94a3b8",
-    fontSize: 14,
-  },
-  toggleHighlight: {
-    color: "#38bdf8",
-    fontWeight: "700",
-  },
-  dividerContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginVertical: 20,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 1,
-    backgroundColor: "#334155",
-  },
-  dividerText: {
-    color: "#64748b",
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 1,
-    paddingHorizontal: 12,
-  },
+  disabledButton: { opacity: 0.6 },
+  submitButtonText: { color: Colors.textOnPrimary, fontSize: 15, fontWeight: "800" },
+  toggleButton: { minHeight: TouchTarget.min, alignItems: "center", justifyContent: "center" },
+  toggleText: { color: Colors.textSecondary, fontSize: 14 },
+  toggleHighlight: { color: Colors.primary, fontWeight: "700" },
+  dividerContainer: { flexDirection: "row", alignItems: "center", marginVertical: Spacing.sm },
+  dividerLine: { flex: 1, height: 1, backgroundColor: Colors.border },
+  dividerText: { color: Colors.textSecondary, fontSize: 12, paddingHorizontal: Spacing.md },
   demoButton: {
-    backgroundColor: "#1e293b",
-    borderColor: "#38bdf8",
+    minHeight: TouchTarget.large,
+    backgroundColor: Colors.surface,
+    borderColor: Colors.warningBorder,
     borderWidth: 1,
-    borderRadius: 10,
-    paddingVertical: 13,
+    borderRadius: Radii.control,
+    padding: Spacing.md,
     alignItems: "center",
+    gap: 2,
   },
-  demoButtonText: {
-    color: "#38bdf8",
-    fontSize: 14,
-    fontWeight: "600",
-  },
+  demoButtonText: { color: Colors.warning, fontSize: 14, fontWeight: "700" },
+  demoButtonSub: { color: Colors.textSecondary, fontSize: 11, textAlign: "center" },
 });

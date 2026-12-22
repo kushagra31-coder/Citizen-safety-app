@@ -12,7 +12,10 @@ export interface OutboxItem {
   status: OutboxStatus;
   last_error?: string;
   last_attempt_at?: string;
+  next_retry_at?: string;
 }
+
+type OutboxListener = (items: OutboxItem[]) => void;
 
 const STORAGE_KEY = "SHEILD_OFFLINE_OUTBOX_V1";
 
@@ -78,9 +81,23 @@ class OfflineOutbox {
   private queue: OutboxItem[] = [];
   private isLoaded: boolean = false;
   private isSyncing: boolean = false;
+  private listeners: Set<OutboxListener> = new Set();
 
   constructor() {
-    this.init();
+    void this.init();
+  }
+
+  private notify() {
+    const snap = this.queue.filter((i) => i.status !== "SENT_ACCEPTED");
+    this.listeners.forEach((cb) => cb([...snap]));
+  }
+
+  public subscribe(listener: OutboxListener): () => void {
+    this.listeners.add(listener);
+    void this.getPending().then((items) => listener([...items]));
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   public async init(): Promise<OutboxItem[]> {
@@ -92,9 +109,9 @@ class OfflineOutbox {
 
   public async enqueue(payload: CreateIncidentPayload): Promise<OutboxItem> {
     await this.init();
-    
+
     // Preserve client_event_id idempotency
-    const existing = this.queue.find(i => i.id === payload.client_event_id);
+    const existing = this.queue.find((i) => i.id === payload.client_event_id);
     if (existing) {
       return existing;
     }
@@ -104,11 +121,13 @@ class OfflineOutbox {
       payload,
       queued_at: new Date().toISOString(),
       retry_count: 0,
-      status: "NOT_SENT"
+      status: "NOT_SENT",
+      next_retry_at: new Date().toISOString(),
     };
 
     this.queue.push(item);
     await writeStorage(this.queue);
+    this.notify();
     return item;
   }
 
@@ -151,14 +170,20 @@ class OfflineOutbox {
         const res = await createIncidentAPI(item.payload);
         if (res) {
           item.status = "SENT_ACCEPTED";
+          item.next_retry_at = undefined;
+          item.last_error = undefined;
           synced.push(res);
         } else {
+          const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(item.retry_count, 4)));
           item.status = "FAILED";
           item.last_error = "Server unavailable or network request failed";
+          item.next_retry_at = new Date(Date.now() + delayMs).toISOString();
         }
       } catch (err: any) {
+        const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(item.retry_count, 4)));
         item.status = "FAILED";
         item.last_error = err?.message || "Network execution exception";
+        item.next_retry_at = new Date(Date.now() + delayMs).toISOString();
       }
     }
 
@@ -166,6 +191,7 @@ class OfflineOutbox {
     this.queue = this.queue.filter(i => i.status !== "SENT_ACCEPTED");
     await writeStorage(this.queue);
     this.isSyncing = false;
+    this.notify();
 
     return { synced, failedCount: this.queue.length };
   }

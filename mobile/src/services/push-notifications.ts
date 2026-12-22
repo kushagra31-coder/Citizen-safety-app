@@ -2,6 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 import { registerDeviceAPI, revokeDeviceAPI } from "./api";
+import { sosDiagnostics } from "./sos-diagnostics";
 
 const REGISTERED_DEVICE_ID_KEY = "CITIZEN_SAFETY_REGISTERED_DEVICE_ID_V1";
 
@@ -36,11 +37,26 @@ async function ensureAndroidAlertChannel(): Promise<void> {
  * and registers it with POST /api/v1/devices. Fails gracefully on web/simulators/Expo Go.
  */
 export async function registerPushDeviceForSession(accessToken?: string | null): Promise<PushRegistrationStatus> {
+  const record = (res: PushRegistrationStatus): PushRegistrationStatus => {
+    sosDiagnostics.update(
+      {
+        pushStatus: {
+          status: res.status,
+          deviceId: res.status === "registered" ? res.deviceId : undefined,
+          reason: res.status === "registered" ? undefined : res.reason,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      true
+    );
+    return res;
+  };
+
   if (!accessToken || accessToken === "mock-demo-access-token") {
-    return { status: "skipped", reason: "demo_or_signed_out" };
+    return record({ status: "skipped", reason: "demo_or_signed_out" });
   }
   if (Platform.OS === "web") {
-    return { status: "skipped", reason: "web_unsupported" };
+    return record({ status: "skipped", reason: "web_unsupported" });
   }
 
   try {
@@ -53,13 +69,13 @@ export async function registerPushDeviceForSession(accessToken?: string | null):
       finalStatus = status;
     }
     if (finalStatus !== "granted") {
-      return { status: "denied", reason: "permission_not_granted" };
+      return record({ status: "denied", reason: "permission_not_granted" });
     }
 
     const tokenData = await Notifications.getDevicePushTokenAsync();
     const rawToken = typeof tokenData?.data === "string" ? tokenData.data.trim() : "";
     if (!rawToken || rawToken.length < 16) {
-      return { status: "unavailable", reason: "empty_device_token" };
+      return record({ status: "unavailable", reason: "empty_device_token" });
     }
 
     const platform = Platform.OS === "ios" ? "ios" : "android";
@@ -69,14 +85,14 @@ export async function registerPushDeviceForSession(accessToken?: string | null):
       device_name: `${Platform.OS}-device`,
     });
     if (!result.ok || !result.data?.id) {
-      return { status: "failed", reason: `api_status_${result.status}` };
+      return record({ status: "failed", reason: `api_status_${result.status}` });
     }
 
     await AsyncStorage.setItem(REGISTERED_DEVICE_ID_KEY, result.data.id);
-    return { status: "registered", deviceId: result.data.id };
+    return record({ status: "registered", deviceId: result.data.id });
   } catch (err: any) {
     console.warn("[Push] Device push registration skipped/unavailable:", err?.message || err);
-    return { status: "unavailable", reason: "native_token_unavailable" };
+    return record({ status: "unavailable", reason: err?.message || "native_token_unavailable" });
   }
 }
 

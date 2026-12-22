@@ -1,12 +1,13 @@
 import "react-native-get-random-values";
 import React, { useEffect } from "react";
-import { View, ActivityIndicator, Text, StyleSheet } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider, useAuth } from "../src/context/AuthContext";
 import { startAutoOtaUpdateSync } from "../src/services/ota-updates";
 import { subscribeToSosNotificationResponses } from "../src/services/push-notifications";
+import { Colors, FontFamily, Spacing } from "../src/theme/tokens";
 
 function RootLayoutNav() {
   const { session, loading } = useAuth();
@@ -15,14 +16,10 @@ function RootLayoutNav() {
 
   useEffect(() => {
     if (loading) return;
-
     const inAuthGroup = segments[0] === "(auth)";
-
     if (!session && !inAuthGroup) {
-      // Redirect to sign in if not authenticated
       router.replace("/(auth)/sign-in");
     } else if (session && inAuthGroup) {
-      // Redirect to tabs if authenticated
       router.replace("/(tabs)");
     }
   }, [session, loading, segments]);
@@ -41,7 +38,7 @@ function RootLayoutNav() {
   if (loading) {
     return (
       <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#38bdf8" />
+        <ActivityIndicator size="large" color={Colors.primary} />
         <Text style={styles.loadingText}>Initializing safety session...</Text>
       </View>
     );
@@ -51,6 +48,7 @@ function RootLayoutNav() {
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="(auth)" options={{ headerShown: false }} />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+      <Stack.Screen name="offline-maps" options={{ headerShown: false }} />
     </Stack>
   );
 }
@@ -69,14 +67,15 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   loadingContainer: {
     flex: 1,
-    backgroundColor: "#090e1d",
+    backgroundColor: Colors.background,
     justifyContent: "center",
     alignItems: "center",
+    gap: Spacing.md,
   },
   loadingText: {
-    color: "#94a3b8",
-    marginTop: 12,
+    color: Colors.textSecondary,
     fontSize: 14,
     fontWeight: "600",
+    fontFamily: FontFamily.body,
   },
 });

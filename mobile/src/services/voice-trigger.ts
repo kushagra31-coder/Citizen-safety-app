@@ -185,7 +185,7 @@ export class VoiceTriggerEngine {
 
       this.recognition.onstart = () => {
         this.isListening = true;
-        this.options?.onStateChange("listening", 'Speech engine listening for "Help" / "Bachao"...', 25);
+        this.options?.onStateChange("listening", 'Speech engine listening for "Bachao", "Save me", or "Emergency SOS"...', 25);
       };
 
       this.recognition.onresult = (event: any) => {
@@ -193,19 +193,21 @@ export class VoiceTriggerEngine {
           const transcript = event.results[i][0].transcript.toLowerCase().trim();
           this.options?.onStateChange("listening", transcript, 70);
 
-          if (
-            transcript.includes("help") ||
-            transcript.includes("bachao") ||
-            transcript.includes("save me") ||
-            transcript.includes("madad") ||
-            transcript.includes("emergency")
-          ) {
+          // Avoid bare "help" false positives; require distinct distress phrases
+          const matchedPhrase = [
+            "bachao",
+            "save me",
+            "emergency sos",
+            "help me now",
+            "madad karo",
+          ].find((phrase) => transcript.includes(phrase));
+
+          if (matchedPhrase) {
             const now = Date.now();
             if (now - this.lastTriggerTime > 5000) {
               this.lastTriggerTime = now;
-              const keyword = transcript.includes("bachao") ? "bachao" : "help";
               this.options?.onStateChange("detected", transcript, 100);
-              this.options?.onKeywordDetected(keyword);
+              this.options?.onKeywordDetected(matchedPhrase);
               void this.stopListening();
               return;
             }
@@ -270,7 +272,7 @@ export class VoiceTriggerEngine {
         const statusNote =
           this.acousticState.sampleCount < 8
             ? "Calibrating ambient room noise..."
-            : `Mic active (${Math.round(db)} dBFS) • Shout "HELP!" or "BACHAO!" loudly twice`;
+            : `Mic active (${Math.round(db)} dBFS) — sustained shout triggers confirm countdown`;
 
         this.options?.onStateChange("listening", statusNote, result.levelPercent);
 

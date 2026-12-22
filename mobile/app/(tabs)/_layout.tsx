@@ -1,5 +1,6 @@
 import { Tabs } from "expo-router";
-import { Text } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
+import { Colors, TouchTarget } from "../../src/theme/tokens";
 
 export default function TabsLayout() {
   return (
@@ -7,52 +8,94 @@ export default function TabsLayout() {
       screenOptions={{
         headerShown: false,
         tabBarStyle: {
-          backgroundColor: "#090e1d",
-          borderTopColor: "#1e293b",
-          height: 64,
+          backgroundColor: Colors.surfaceMuted,
+          borderTopColor: Colors.border,
+          borderTopWidth: 1,
+          height: 68,
           paddingBottom: 8,
-          paddingTop: 8,
+          paddingTop: 6,
         },
-        tabBarActiveTintColor: "#38bdf8",
-        tabBarInactiveTintColor: "#64748b",
+        tabBarItemStyle: {
+          minHeight: TouchTarget.min,
+        },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: "700",
+        },
+        tabBarActiveTintColor: Colors.primary,
+        tabBarInactiveTintColor: Colors.textSecondary,
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
           title: "Protection",
-          tabBarIcon: ({ color }) => <Text style={{ fontSize: 18 }}>🛡️</Text>,
+          tabBarAccessibilityLabel: "Protection home tab",
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons
+              name={focused ? "shield-checkmark" : "shield-checkmark-outline"}
+              size={22}
+              color={color}
+            />
+          ),
         }}
       />
       <Tabs.Screen
         name="guardians"
         options={{
           title: "Guardians",
-          tabBarIcon: ({ color }) => <Text style={{ fontSize: 18 }}>👥</Text>,
+          tabBarAccessibilityLabel: "Guardians and contacts tab",
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons
+              name={focused ? "people" : "people-outline"}
+              size={22}
+              color={color}
+            />
+          ),
         }}
       />
       <Tabs.Screen
         name="journey"
         options={{
-          title: "Safe Journey",
-          tabBarIcon: ({ color }) => <Text style={{ fontSize: 18 }}>🚗</Text>,
+          title: "Journey",
+          tabBarAccessibilityLabel: "Safe journey tab",
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons
+              name={focused ? "navigate" : "navigate-outline"}
+              size={22}
+              color={color}
+            />
+          ),
         }}
       />
       <Tabs.Screen
         name="triggers"
         options={{
           title: "Triggers",
-          tabBarIcon: ({ color }) => <Text style={{ fontSize: 18 }}>⚡</Text>,
+          tabBarAccessibilityLabel: "Safety sensors and triggers tab",
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons
+              name={focused ? "pulse" : "pulse-outline"}
+              size={22}
+              color={color}
+            />
+          ),
         }}
       />
       <Tabs.Screen
         name="incident"
         options={{
-          title: "Guardian Log",
-          tabBarIcon: ({ color }) => <Text style={{ fontSize: 18 }}>📋</Text>,
+          title: "Log",
+          tabBarAccessibilityLabel: "Incident log tab",
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons
+              name={focused ? "document-text" : "document-text-outline"}
+              size={22}
+              color={color}
+            />
+          ),
         }}
       />
-      {/* history.tsx is accessible via direct navigation but hidden from tab bar */}
       <Tabs.Screen
         name="history"
         options={{

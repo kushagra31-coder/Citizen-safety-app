@@ -44,6 +44,7 @@ export interface SafetyHazardReport {
   severity: "LOW" | "MEDIUM" | "HIGH" | "SAFE";
   createdAt: string;
   verifiedCount: number;
+  isDemo?: boolean;
 }
 
 export interface SafeRouteOption {
@@ -62,112 +63,49 @@ export interface SafeRouteOption {
 
 const HAZARDS_STORAGE_KEY = "SHEILD_COMMUNITY_HAZARDS_V1";
 
-// Default Community Hazard Markers (Safetipin style)
-const DEFAULT_HAZARDS: SafetyHazardReport[] = [
+// Demo-only sample hazards (hidden unless Diagnostics -> "Show demo hazard pins" is turned ON).
+// Never displayed as real safety intelligence.
+export const DEMO_DELHI_HAZARDS: SafetyHazardReport[] = [
   {
-    id: "h-1",
+    id: "demo-h-1",
     type: "POLICE_BOOTH",
-    title: "24/7 Police Assistance Booth",
-    description: "Active PCR van and 2 stationed female police officers. Safe point.",
+    title: "Demo: Police Assistance Booth",
+    description: "Sample marker (demo data only, not live).",
     latitude: 28.6145,
     longitude: 77.2105,
     severity: "SAFE",
-    createdAt: new Date().toISOString(),
-    verifiedCount: 18
+    createdAt: "2026-01-01T00:00:00.000Z",
+    verifiedCount: 0,
+    isDemo: true,
   },
   {
-    id: "h-2",
+    id: "demo-h-2",
     type: "SAFE_HAVEN",
-    title: "Metro Station Safe Room & Helpdesk",
-    description: "CCTV monitored, security guard on duty, bright LED lighting.",
-    latitude: 28.6180,
-    longitude: 77.2150,
+    title: "Demo: Metro Safe Room",
+    description: "Sample marker (demo data only, not live).",
+    latitude: 28.618,
+    longitude: 77.215,
     severity: "SAFE",
-    createdAt: new Date().toISOString(),
-    verifiedCount: 34
+    createdAt: "2026-01-01T00:00:00.000Z",
+    verifiedCount: 0,
+    isDemo: true,
   },
   {
-    id: "h-3",
+    id: "demo-h-3",
     type: "DARK_STREET",
-    title: "Broken Streetlights (Dark Alley)",
-    description: "3 streetlights non-operational. Zero visibility after 8 PM.",
-    latitude: 28.6110,
-    longitude: 77.2050,
+    title: "Demo: Unlit Alley Sample",
+    description: "Sample marker (demo data only, not live).",
+    latitude: 28.611,
+    longitude: 77.205,
     severity: "HIGH",
-    createdAt: new Date().toISOString(),
-    verifiedCount: 12
+    createdAt: "2026-01-01T00:00:00.000Z",
+    verifiedCount: 0,
+    isDemo: true,
   },
-  {
-    id: "h-4",
-    type: "HARASSMENT",
-    title: "Reported Harassment / Loitering",
-    description: "Unlit corner near abandoned bus stop. Catcalling reported recently.",
-    latitude: 28.6095,
-    longitude: 77.2120,
-    severity: "HIGH",
-    createdAt: new Date().toISOString(),
-    verifiedCount: 9
-  },
-  {
-    id: "h-5",
-    type: "SAFE_HAVEN",
-    title: "24/7 Apollo Pharmacy Safe Haven",
-    description: "Staff present 24/7, bright interior, CCTV active.",
-    latitude: 28.6165,
-    longitude: 77.2025,
-    severity: "SAFE",
-    createdAt: new Date().toISOString(),
-    verifiedCount: 22
-  }
 ];
 
-// Default Crowd Zones around user (Safetipin + Crowd Detect)
-export const DEFAULT_CROWD_ZONES: CrowdZone[] = [
-  {
-    id: "cz-1",
-    name: "Connaught Central Market",
-    latitude: 28.6315,
-    longitude: 77.2167,
-    radiusMeters: 280,
-    densityLevel: "HIGH",
-    densityLabel: "High Footfall • Well Patrolled",
-    score: 8.9,
-    reportedAt: "Live (just now)"
-  },
-  {
-    id: "cz-2",
-    name: "Transit Hub Metro Concourse",
-    latitude: 28.6175,
-    longitude: 77.2130,
-    radiusMeters: 200,
-    densityLevel: "HIGH",
-    densityLabel: "High Transit Footfall • High Security",
-    score: 9.2,
-    reportedAt: "Live (just now)"
-  },
-  {
-    id: "cz-3",
-    name: "Inner Commercial Ring Corridor",
-    latitude: 28.6120,
-    longitude: 77.2080,
-    radiusMeters: 320,
-    densityLevel: "MODERATE",
-    densityLabel: "Moderate Commuters • Evening Stores",
-    score: 7.1,
-    reportedAt: "Live (5m ago)"
-  },
-  {
-    id: "cz-4",
-    name: "East Service Back-Alley",
-    latitude: 28.6080,
-    longitude: 77.2040,
-    radiusMeters: 180,
-    densityLevel: "LOW_DESERTED",
-    densityLabel: "Deserted Footfall • High Alert Risk",
-    score: 3.4,
-    reportedAt: "Live (just now)"
-  }
-];
+// Kept empty by default so unverified demo crowd zones are never shown as live data.
+export const DEFAULT_CROWD_ZONES: CrowdZone[] = [];
 
 export class SafetyRadarService {
   /**
@@ -219,7 +157,8 @@ export class SafetyRadarService {
    */
   public async syncCommunityHazardsFromBackend(
     latitude?: number,
-    longitude?: number
+    longitude?: number,
+    options?: { includeDemo?: boolean }
   ): Promise<SafetyHazardReport[]> {
     try {
       const remoteRows = await fetchSafetyZonesAPI(latitude, longitude, 8000);
@@ -236,30 +175,35 @@ export class SafetyRadarService {
             severity: (r.severity || "MEDIUM") as SafetyHazardReport["severity"],
             createdAt: String(r.created_at || new Date().toISOString()),
             verifiedCount: Number(r.verified_count || 1),
+            isDemo: false,
           }));
         await AsyncStorage.setItem(HAZARDS_STORAGE_KEY, JSON.stringify(mapped));
-        return mapped;
+        return options?.includeDemo ? [...mapped, ...DEMO_DELHI_HAZARDS] : mapped;
       }
     } catch {
-      // Fall back to cached/local reports gracefully when offline
+      // Fall back to real cached reports only (or empty list)
     }
-    return this.getCommunityHazards();
+    return this.getCommunityHazards(options);
   }
 
   /**
-   * Get all community hazards (stored in AsyncStorage)
+   * Returns only real cached community hazards by default.
+   * Demo Delhi hazards are gated behind options.includeDemo === true (Diagnostics toggle).
    */
-  public async getCommunityHazards(): Promise<SafetyHazardReport[]> {
+  public async getCommunityHazards(options?: { includeDemo?: boolean }): Promise<SafetyHazardReport[]> {
+    let realReports: SafetyHazardReport[] = [];
     try {
       const stored = await AsyncStorage.getItem(HAZARDS_STORAGE_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          realReports = parsed.filter((item) => !item?.isDemo);
+        }
       }
-    } catch (e) {
-      console.warn("Could not read community hazards from storage");
+    } catch {
+      realReports = [];
     }
-    return DEFAULT_HAZARDS;
+    return options?.includeDemo ? [...realReports, ...DEMO_DELHI_HAZARDS] : realReports;
   }
 
   /**
@@ -464,7 +408,7 @@ export class SafetyRadarService {
     return [
       {
         id: "route-safest",
-        title: "🛡️ Safest Route (Recommended)",
+        title: "Safest route (recommended)",
         type: "SAFEST",
         durationMinutes: baseMins + 3,
         safetyScore: safeScore,
@@ -477,7 +421,7 @@ export class SafetyRadarService {
       },
       {
         id: "route-fastest",
-        title: "⚡ Shortest Cut (Caution Advised)",
+        title: "Fastest route (caution advised)",
         type: "FASTEST",
         durationMinutes: Math.max(3, baseMins - 2),
         safetyScore: fastScore,

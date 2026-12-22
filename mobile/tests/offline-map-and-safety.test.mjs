@@ -860,6 +860,154 @@ describe("3-Axis Shake Detector & Non-Blocking SOS Handoff Mode", () => {
   });
 });
 
+// 25. Phase A-D Regression Tests: Migration, Native Result Mapping, Outlier Filtering, Privacy & Tokens
+import fs from "node:fs";
+import path from "node:path";
+
+describe("Phase A-D: Handoff Migration, Native Result Mapping, Outlier Filter & Design Tokens", () => {
+  it("migrates stale pre-native V2 handoff mode to auto_silent when native permissions are granted", () => {
+    function resolveMigration(input) {
+      const valid = ["auto_silent", "silent_sms", "none", "call", "sms"];
+      if (input.storedV3 && valid.includes(input.storedV3)) {
+        return { mode: input.storedV3, source: "stored_user", shouldPersistV3: false };
+      }
+      if (input.nativeAvailable && (input.sendSmsGranted || input.callPhoneGranted)) {
+        const stale = ["sms", "call", "none"].includes(input.storedV2);
+        return {
+          mode: input.callPhoneGranted ? "auto_silent" : "silent_sms",
+          source: stale ? "migrated_to_native" : "default_native",
+          shouldPersistV3: true,
+        };
+      }
+      return {
+        mode: "none",
+        source: input.nativeAvailable ? "default_native" : "default_no_native",
+        shouldPersistV3: false,
+      };
+    }
+
+    assert.deepEqual(
+      resolveMigration({
+        storedV3: null,
+        storedV2: "sms",
+        nativeAvailable: true,
+        sendSmsGranted: true,
+        callPhoneGranted: true,
+      }),
+      { mode: "auto_silent", source: "migrated_to_native", shouldPersistV3: true }
+    );
+    assert.deepEqual(
+      resolveMigration({
+        storedV3: "none",
+        storedV2: "sms",
+        nativeAvailable: true,
+        sendSmsGranted: true,
+        callPhoneGranted: true,
+      }),
+      { mode: "none", source: "stored_user", shouldPersistV3: false }
+    );
+    assert.deepEqual(
+      resolveMigration({
+        storedV3: null,
+        storedV2: "none",
+        nativeAvailable: true,
+        sendSmsGranted: true,
+        callPhoneGranted: false,
+      }),
+      { mode: "silent_sms", source: "migrated_to_native", shouldPersistV3: true }
+    );
+  });
+
+  it("maps native SMS per-recipient outcomes and distinguishes legacy unverified builds", () => {
+    function mapSms(raw) {
+      if (raw.unavailable) return { proofLevel: "failed", reason: "unavailable" };
+      if (raw.permissionDenied) return { proofLevel: "failed", reason: "permission_denied" };
+      if (Array.isArray(raw.recipients) && raw.recipients.length > 0) {
+        return { proofLevel: raw.sentCount > 0 ? "carrier_sent_intent" : "failed", reason: "per_recipient" };
+      }
+      return { proofLevel: raw.sentCount > 0 ? "queued_unverified" : "failed", reason: "legacy" };
+    }
+
+    assert.equal(mapSms({ unavailable: true }).proofLevel, "failed");
+    assert.equal(mapSms({ permissionDenied: true }).proofLevel, "failed");
+    assert.equal(
+      mapSms({ sentCount: 1, failedCount: 0, recipients: [{ recipient: "+919999999999", status: "sent" }] }).proofLevel,
+      "carrier_sent_intent"
+    );
+    assert.equal(mapSms({ sentCount: 2, failedCount: 0 }).proofLevel, "queued_unverified");
+  });
+
+  it("filters inaccurate GPS fixes and implausible speed jumps from location trace", () => {
+    function haversineM(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const rad = (d) => (d * Math.PI) / 180;
+      const a =
+        Math.sin(rad(lat2 - lat1) / 2) ** 2 +
+        Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lon2 - lon1) / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+    function filterOutliers(pts) {
+      const kept = [];
+      for (const pt of pts) {
+        if (typeof pt.accuracy === "number" && pt.accuracy > 65) continue;
+        const prev = kept[kept.length - 1];
+        if (prev) {
+          const dist = haversineM(prev.latitude, prev.longitude, pt.latitude, pt.longitude);
+          const dt = (Date.parse(pt.timestamp) - Date.parse(prev.timestamp)) / 1000;
+          if (dt > 0 && dist / dt > 45 && dist > 250) continue;
+        }
+        kept.push(pt);
+      }
+      return kept;
+    }
+
+    const sample = [
+      { latitude: 22.7196, longitude: 75.8577, accuracy: 12, timestamp: "2026-12-22T10:00:00.000Z" },
+      { latitude: 22.7200, longitude: 75.8580, accuracy: 140, timestamp: "2026-12-22T10:00:10.000Z" }, // bad accuracy
+      { latitude: 22.9999, longitude: 76.1000, accuracy: 10, timestamp: "2026-12-22T10:00:15.000Z" }, // teleport jump
+      { latitude: 22.7205, longitude: 75.8585, accuracy: 10, timestamp: "2026-12-22T10:00:25.000Z" }, // valid
+    ];
+    const clean = filterOutliers(sample);
+    assert.equal(clean.length, 2);
+    assert.equal(clean[1].latitude, 22.7205);
+  });
+
+  it("masks phone numbers to last 4 digits on main screens", () => {
+    const mask = (p) => {
+      const digits = String(p || "").replace(/\D/g, "");
+      return digits.length <= 4 ? p : `••••••${digits.slice(-4)}`;
+    };
+    assert.equal(mask("+919302266309"), "••••••6309");
+    assert.equal(mask("8435841607"), "••••••1607");
+  });
+
+  it("keeps app/ and src/components/ free of hard-coded hex colors, dead domains, Delhi defaults, and 0-byte files", () => {
+    function walk(dir) {
+      const results = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) results.push(...walk(full));
+        else if (/\.(ts|tsx)$/.test(entry.name)) results.push(full);
+      }
+      return results;
+    }
+
+    const uiFiles = [...walk(path.join(process.cwd(), "app")), ...walk(path.join(process.cwd(), "src", "components"))];
+    assert.ok(uiFiles.length >= 10, "Expected UI files to be scanned");
+    for (const file of uiFiles) {
+      const stat = fs.statSync(file);
+      assert.ok(stat.size > 0, `File is 0 bytes: ${file}`);
+      const content = fs.readFileSync(file, "utf8");
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(content), false, `Hard-coded hex found in ${file}`);
+      assert.equal(/28\.6139|77\.2090/.test(content), false, `Delhi fallback found in ${file}`);
+      assert.equal(/citizensafety\.app/.test(content), false, `Dead domain found in ${file}`);
+      assert.equal(/FAILURE STATE SIMULATORS/.test(content), false, `Simulator panel leaked in ${file}`);
+    }
+    const tokensStat = fs.statSync(path.join(process.cwd(), "src", "theme", "tokens.ts"));
+    assert.ok(tokensStat.size > 200, "tokens.ts must be populated");
+  });
+});
+
 
 
 

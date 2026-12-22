@@ -1,204 +1,335 @@
-import React, { useState, useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import {
-  View,
-  Text,
+  ActivityIndicator,
   ScrollView,
   StyleSheet,
-  ActivityIndicator,
-  TouchableOpacity
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
-import { fetchIncidentsHistoryAPI, IncidentResponse } from "../../src/services/api";
+import { Ionicons } from "@expo/vector-icons";
+import {
+  IncidentResponse,
+  fetchIncidentsHistoryDetailedAPI,
+} from "../../src/services/api";
+import { OutboxItem, offlineOutbox } from "../../src/services/offline-outbox";
+import { useAuth } from "../../src/context/AuthContext";
+import { AlertStatusTimeline } from "../../src/components/safety/AlertStatusTimeline";
+import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
 export default function IncidentScreen() {
+  const { isDemoSession } = useAuth();
   const [incidents, setIncidents] = useState<IncidentResponse[]>([]);
+  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [syncingOutbox, setSyncingOutbox] = useState(false);
 
   const loadIncidents = async () => {
     setIsLoading(true);
     setFetchError(null);
     try {
-      const list = await fetchIncidentsHistoryAPI();
-      if (list && Array.isArray(list)) {
-        setIncidents(list);
+      const res = await fetchIncidentsHistoryDetailedAPI();
+      if (res.ok) {
+        setIncidents(res.data ?? []);
+      } else {
+        setIncidents([]);
+        setFetchError(res.error || "Unable to load incident log.");
       }
-    } catch (e: any) {
-      setFetchError(e?.message || "Failed to connect to backend server");
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    loadIncidents();
-  }, []);
+    const unsub = offlineOutbox.subscribe(setOutbox);
+    void loadIncidents();
+    return unsub;
+  }, [isDemoSession]);
 
-  const latestActive = incidents.find(i => i.status !== "resolved") || incidents[0];
-  const alertStatus = latestActive?.alert_status || "queued";
-  const currentStep = alertStatus === "guardian_acknowledged" ? 4 : alertStatus === "provider_accepted" ? 2 : 1;
+  const handleRetryOutbox = async () => {
+    setSyncingOutbox(true);
+    try {
+      await offlineOutbox.sync();
+      await loadIncidents();
+    } finally {
+      setSyncingOutbox(false);
+    }
+  };
+
+  const latest = incidents.find((i) => i.status !== "resolved") || incidents[0];
+  const latestLocal = outbox[0];
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Pink Step Badge */}
-      <Text style={styles.stepBadge}>STEPS 5 & 8 - STATUS SYNC & GUARDIAN PORTAL</Text>
+      <Text style={styles.title}>Incident log and status</Text>
+      <Text style={styles.sub}>
+        Real delivery events from device outbox, backend API, push provider, and guardians.
+      </Text>
 
-      <Text style={styles.title}>Incident Status & Guardian Ack 📋</Text>
-      <Text style={styles.sub}>Authoritative server state transitions and simulated guardian web dashboard.</Text>
-
-      {/* BOX 4 - REAL-TIME STATUS MACHINE PIPELINE */}
-      <View style={styles.card}>
-        <Text style={styles.boxHeader}>BOX 4 - REAL-TIME STATUS MACHINE PIPELINE</Text>
-        <View style={styles.pipelineRow}>
-          <View style={styles.stepItem}>
-            <View style={[styles.stepCircle, currentStep >= 1 && styles.circleActive]}>
-              <Text style={styles.stepNum}>1</Text>
-            </View>
-            <Text style={styles.stepLabel}>Queued</Text>
-          </View>
-
-          <View style={[styles.lineConnector, currentStep >= 2 && styles.lineActive]} />
-
-          <View style={styles.stepItem}>
-            <View style={[styles.stepCircle, currentStep >= 2 && styles.circleActive]}>
-              <Text style={styles.stepNum}>2</Text>
-            </View>
-            <Text style={styles.stepLabel}>Received/Accepted</Text>
-          </View>
-
-          <View style={[styles.lineConnector, currentStep >= 3 && styles.lineActive]} />
-
-          <View style={styles.stepItem}>
-            <View style={[styles.stepCircle, currentStep >= 3 && styles.circleActive]}>
-              <Text style={styles.stepNum}>3</Text>
-            </View>
-            <Text style={styles.stepLabel}>Push Sent</Text>
-          </View>
-
-          <View style={[styles.lineConnector, currentStep >= 4 && styles.lineActive]} />
-
-          <View style={styles.stepItem}>
-            <View style={[styles.stepCircle, currentStep >= 4 && styles.circleActive]}>
-              <Text style={styles.stepNum}>4</Text>
-            </View>
-            <Text style={styles.stepLabel}>Guardian Ack</Text>
-          </View>
-        </View>
-      </View>
-
-      {/* BOX 5 - SIMULATED GUARDIAN WEB DASHBOARD */}
-      <View style={styles.card}>
-        <Text style={styles.boxHeader}>BOX 5 - SIMULATED GUARDIAN WEB DASHBOARD</Text>
-        {latestActive && latestActive.status !== "resolved" ? (
-          <View style={styles.guardianDashboardBox}>
-            <View style={[styles.greenStatusCircle, { backgroundColor: "#7f1d1d" }]}>
-              <Text style={styles.greenCheckIcon}>🚨</Text>
-            </View>
-            <Text style={styles.noIncidentTitle}>Active Emergency Incident #{latestActive.id.slice(0, 8)}</Text>
-            <Text style={styles.noIncidentSub}>
-              Trigger: {(latestActive.trigger || "manual").toUpperCase()} • Status: {(latestActive.alert_status || "queued").toUpperCase()}
-              {latestActive.alert_status === "guardian_acknowledged" ? "\n🟢 Guardian Acknowledged!" : "\n⏳ Awaiting Guardian Portal Response..."}
+      {/* Pending Offline Outbox Queue */}
+      {outbox.length > 0 ? (
+        <View style={styles.outboxCard}>
+          <View style={styles.outboxHeader}>
+            <Ionicons name="cloud-offline-outline" size={20} color={Colors.warning} />
+            <Text style={styles.outboxTitle}>
+              {outbox.length} queued alert{outbox.length === 1 ? "" : "s"} waiting for upload
             </Text>
           </View>
-        ) : (
-          <View style={styles.guardianDashboardBox}>
-            <View style={styles.greenStatusCircle}>
-              <Text style={styles.greenCheckIcon}>🟢</Text>
+          {outbox.map((item) => (
+            <View key={item.id} style={styles.outboxItem}>
+              <Text style={styles.outboxItemTitle}>
+                {item.payload.trigger.toUpperCase()} • {item.status} (retries: {item.retry_count})
+              </Text>
+              <Text style={styles.outboxItemMeta}>
+                Queued {new Date(item.queued_at).toLocaleString()}
+                {item.next_retry_at
+                  ? ` • Next retry ${new Date(item.next_retry_at).toLocaleTimeString()}`
+                  : ""}
+                {item.last_error ? ` • ${item.last_error}` : ""}
+              </Text>
             </View>
-            <Text style={styles.noIncidentTitle}>No Active Emergency Incident</Text>
-            <Text style={styles.noIncidentSub}>
-              Trigger an SOS from the Dashboard or Triggers tab to test the full backend & guardian acknowledgement pipeline.
+          ))}
+          <TouchableOpacity
+            onPress={() => void handleRetryOutbox()}
+            disabled={syncingOutbox || isDemoSession}
+            style={styles.retryBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Retry uploading queued alerts"
+          >
+            <Ionicons name="refresh-outline" size={18} color={Colors.textOnPrimary} />
+            <Text style={styles.retryBtnText}>
+              {syncingOutbox ? "Syncing..." : "Retry upload now"}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {/* Latest Alert Real Pipeline */}
+      <View style={styles.sectionBlock}>
+        <Text style={styles.sectionHeader}>Latest alert delivery pipeline</Text>
+        {latest ? (
+          <AlertStatusTimeline
+            status={latest.status}
+            alertStatus={latest.alert_status}
+            queuedAt={latest.started_at}
+            serverAcceptedAt={latest.status !== "draft_local" ? latest.started_at : undefined}
+            acknowledgedBy={latest.acknowledgements?.[0]?.guardian_name}
+            acknowledgedAt={latest.acknowledgements?.[0]?.acknowledged_at}
+          />
+        ) : latestLocal ? (
+          <AlertStatusTimeline
+            status="draft_local"
+            alertStatus="queued"
+            queuedAt={latestLocal.queued_at}
+            retryCount={latestLocal.retry_count}
+            nextRetryAt={latestLocal.next_retry_at}
+            lastError={latestLocal.last_error}
+          />
+        ) : (
+          <View style={styles.emptyCard}>
+            <Ionicons name="shield-checkmark-outline" size={28} color={Colors.primary} />
+            <Text style={styles.emptyTitle}>No active incidents</Text>
+            <Text style={styles.emptyText}>
+              Trigger an SOS to see real server, push provider, and guardian acknowledgement timestamps here.
             </Text>
           </View>
         )}
       </View>
 
-      {/* INCIDENT HISTORY */}
-      <Text style={styles.sectionHeader}>INCIDENT HISTORY ({incidents.length})</Text>
+      {/* Incident History */}
+      <View style={styles.sectionBlock}>
+        <View style={styles.historyHeaderRow}>
+          <Text style={styles.sectionHeader}>History ({incidents.length})</Text>
+          <TouchableOpacity
+            onPress={() => void loadIncidents()}
+            style={styles.refreshBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh incident history"
+          >
+            <Ionicons name="refresh-outline" size={18} color={Colors.primary} />
+            <Text style={styles.refreshText}>Refresh</Text>
+          </TouchableOpacity>
+        </View>
 
-      {isLoading ? (
-        <View style={styles.emptyCard}>
-          <ActivityIndicator size="small" color="#ec4899" />
-          <Text style={[styles.emptyText, { marginTop: 8 }]}>Loading incident audit log...</Text>
-        </View>
-      ) : fetchError ? (
-        <View style={styles.emptyCard}>
-          <Text style={[styles.emptyText, { color: "#f87171", fontWeight: "700" }]}>
-            ⚠️ Backend Unreachable
-          </Text>
-          <Text style={[styles.emptyText, { fontSize: 11, color: "#94a3b8", marginTop: 4, textAlign: "center" }]}>
-            Set EXPO_PUBLIC_API_URL in .env to your PC's LAN IP address when testing on a physical device.
-          </Text>
-          <TouchableOpacity onPress={loadIncidents} activeOpacity={0.7} style={styles.refreshBtn}>
-            <Text style={styles.refreshBtnText}>🔄 Retry Audit Log</Text>
-          </TouchableOpacity>
-        </View>
-      ) : incidents.length === 0 ? (
-        <View style={styles.emptyCard}>
-          <Text style={styles.emptyText}>No past emergency incidents recorded. Your safety log is clean.</Text>
-          <TouchableOpacity onPress={loadIncidents} activeOpacity={0.7} style={[styles.refreshBtn, { marginTop: 12 }]}>
-            <Text style={styles.refreshBtnText}>🔄 Refresh Audit Log</Text>
-          </TouchableOpacity>
-        </View>
-      ) : (
-        incidents.map((i) => (
-          <View key={i.id} style={styles.incidentCard}>
-            <View style={styles.row}>
-              <Text style={styles.triggerText}>{(i.trigger || "manual").toUpperCase()} SOS</Text>
-              <Text style={[styles.statusBadge, i.status === "resolved" ? styles.resolved : styles.active]}>
-                {(i.status || "active").toUpperCase()}
-              </Text>
-            </View>
-            <Text style={styles.timeText}>Triggered: {new Date(i.started_at || Date.now()).toLocaleString()}</Text>
-            {i.resolved_at && (
-              <Text style={styles.resolvedTime}>Resolved: {new Date(i.resolved_at).toLocaleString()}</Text>
-            )}
+        {isLoading ? (
+          <View style={styles.emptyCard}>
+            <ActivityIndicator size="small" color={Colors.primary} />
+            <Text style={styles.emptyText}>Loading incident log...</Text>
           </View>
-        ))
-      )}
+        ) : fetchError ? (
+          <View style={styles.errorCard}>
+            <Ionicons name="alert-circle-outline" size={22} color={Colors.warning} />
+            <Text style={styles.errorTitle}>{fetchError}</Text>
+            <Text style={styles.emptyText}>
+              Verify your account session and check backend health in Diagnostics.
+            </Text>
+          </View>
+        ) : incidents.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <Text style={styles.emptyText}>No past emergency incidents recorded.</Text>
+          </View>
+        ) : (
+          incidents.map((inc) => {
+            const isResolved = inc.status === "resolved";
+            return (
+              <View key={inc.id} style={styles.incidentCard}>
+                <View style={styles.incidentRow}>
+                  <Text style={styles.triggerText}>
+                    {(inc.trigger || "manual").replace(/_/g, " ")} SOS
+                  </Text>
+                  <Text
+                    style={[
+                      styles.statusBadge,
+                      isResolved ? styles.badgeResolved : styles.badgeActive,
+                    ]}
+                  >
+                    {inc.status}
+                  </Text>
+                </View>
+                <Text style={styles.metaText}>
+                  Started: {new Date(inc.started_at).toLocaleString()}
+                </Text>
+                <Text style={styles.metaText}>
+                  Provider status: {inc.alert_status || "unknown"}
+                </Text>
+                {inc.location ? (
+                  <Text style={styles.coordsText}>
+                    Coordinates: {inc.location.latitude.toFixed(5)}, {inc.location.longitude.toFixed(5)}
+                  </Text>
+                ) : null}
+                {inc.resolved_at ? (
+                  <Text style={styles.metaText}>
+                    Resolved: {new Date(inc.resolved_at).toLocaleString()}
+                  </Text>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#080d1a" },
-  content: { paddingHorizontal: 16, paddingTop: 54, paddingBottom: 40 },
-  stepBadge: { color: "#ec4899", fontSize: 11, fontWeight: "900", letterSpacing: 0.5, marginBottom: 4 },
-  title: { color: "#FFFFFF", fontSize: 24, fontWeight: "900", marginBottom: 4 },
-  sub: { color: "#94a3b8", fontSize: 13, marginBottom: 20 },
-  card: { backgroundColor: "#0d1527", borderWidth: 1, borderColor: "#1e293b", padding: 18, borderRadius: 20, marginBottom: 16 },
-  boxHeader: { color: "#ec4899", fontSize: 11, fontWeight: "900", letterSpacing: 0.5, marginBottom: 16 },
-  pipelineRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  stepItem: { alignItems: "center", width: 64 },
-  stepCircle: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: "#1e293b",
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: 6
+  container: { flex: 1, backgroundColor: Colors.background },
+  content: {
+    paddingHorizontal: Spacing.lg,
+    paddingTop: 52,
+    paddingBottom: Spacing.xxl,
+    gap: Spacing.lg,
   },
-  circleActive: { backgroundColor: "#0284c7" },
-  stepNum: { color: "#FFFFFF", fontWeight: "900", fontSize: 14 },
-  stepLabel: { color: "#94a3b8", fontSize: 10, textAlign: "center", fontWeight: "600" },
-  lineConnector: { flex: 1, height: 2, backgroundColor: "#1e293b", marginBottom: 16 },
-  lineActive: { backgroundColor: "#0284c7" },
-  guardianDashboardBox: { alignItems: "center", paddingVertical: 20, paddingHorizontal: 10 },
-  greenStatusCircle: { width: 52, height: 52, borderRadius: 26, backgroundColor: "#064e3b", justifyContent: "center", alignItems: "center", marginBottom: 12 },
-  greenCheckIcon: { fontSize: 24 },
-  noIncidentTitle: { color: "#FFFFFF", fontSize: 17, fontWeight: "800", marginBottom: 6 },
-  noIncidentSub: { color: "#94a3b8", fontSize: 12, textAlign: "center", lineHeight: 18 },
-  sectionHeader: { color: "#94a3b8", fontSize: 12, fontWeight: "800", textTransform: "uppercase", marginBottom: 12, marginTop: 4 },
-  emptyCard: { backgroundColor: "#0d1527", padding: 24, borderRadius: 16, alignItems: "center", borderWidth: 1, borderColor: "#1e293b" },
-  emptyText: { color: "#64748b", fontSize: 13 },
-  incidentCard: { backgroundColor: "#0d1527", padding: 16, borderRadius: 16, marginBottom: 10, borderWidth: 1, borderColor: "#1e293b" },
-  row: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  triggerText: { color: "#FFFFFF", fontSize: 15, fontWeight: "800" },
-  statusBadge: { fontSize: 11, fontWeight: "800", paddingVertical: 2, paddingHorizontal: 8, borderRadius: 10 },
-  resolved: { backgroundColor: "#064e3b", color: "#34d399" },
-  active: { backgroundColor: "#7f1d1d", color: "#ef4444" },
-  timeText: { color: "#94a3b8", fontSize: 12, marginTop: 6 },
-  resolvedTime: { color: "#64748b", fontSize: 12, marginTop: 2 },
-  refreshBtn: { backgroundColor: "#1e293b", paddingHorizontal: 16, paddingVertical: 8, borderRadius: 10, borderWidth: 1, borderColor: "#334155" },
-  refreshBtnText: { color: "#38bdf8", fontSize: 12, fontWeight: "700" }
+  title: {
+    color: Colors.textPrimary,
+    fontSize: 24,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  sub: { color: Colors.textSecondary, fontSize: 13, lineHeight: 18 },
+  outboxCard: {
+    backgroundColor: Colors.warningSoft,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.lg,
+    gap: Spacing.sm,
+  },
+  outboxHeader: { flexDirection: "row", alignItems: "center", gap: Spacing.sm },
+  outboxTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: "700", flex: 1 },
+  outboxItem: {
+    backgroundColor: Colors.backgroundDeep,
+    borderRadius: Radii.control,
+    padding: Spacing.sm,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  outboxItemTitle: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700" },
+  outboxItemMeta: { color: Colors.textSecondary, fontSize: 11, marginTop: 2 },
+  retryBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.warning,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+  },
+  retryBtnText: { color: Colors.background, fontSize: 13, fontWeight: "800" },
+  sectionBlock: { gap: Spacing.sm },
+  historyHeaderRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  sectionHeader: {
+    color: Colors.textPrimary,
+    fontSize: 16,
+    fontWeight: "700",
+    fontFamily: FontFamily.heading,
+  },
+  refreshBtn: {
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.xs,
+  },
+  refreshText: { color: Colors.primary, fontSize: 13, fontWeight: "700" },
+  emptyCard: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.xl,
+    alignItems: "center",
+    gap: Spacing.sm,
+  },
+  emptyTitle: { color: Colors.textPrimary, fontSize: 15, fontWeight: "700" },
+  emptyText: { color: Colors.textSecondary, fontSize: 13, textAlign: "center" },
+  errorCard: {
+    backgroundColor: Colors.warningSoft,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.lg,
+    alignItems: "center",
+    gap: Spacing.xs,
+  },
+  errorTitle: { color: Colors.textPrimary, fontSize: 14, fontWeight: "700", textAlign: "center" },
+  incidentCard: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+    gap: 4,
+  },
+  incidentRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  triggerText: {
+    color: Colors.textPrimary,
+    fontSize: 15,
+    fontWeight: "700",
+    textTransform: "capitalize",
+  },
+  statusBadge: {
+    fontSize: 11,
+    fontWeight: "700",
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    overflow: "hidden",
+  },
+  badgeResolved: { color: Colors.primary, backgroundColor: Colors.primarySoft },
+  badgeActive: { color: Colors.emergency, backgroundColor: Colors.emergencySoft },
+  metaText: { color: Colors.textSecondary, fontSize: 12 },
+  coordsText: { color: Colors.textPrimary, fontSize: 12, fontFamily: FontFamily.mono },
 });
