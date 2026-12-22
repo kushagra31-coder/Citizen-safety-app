@@ -31,6 +31,10 @@ class IncidentResponse(BaseModel):
     created_at: datetime
     resolved_at: datetime | None = None
 
+
+class CreateIncidentResponse(IncidentResponse):
+    server_sms: dict | None = None
+
 class IncidentListResponse(BaseModel):
     items: list[IncidentResponse]
 

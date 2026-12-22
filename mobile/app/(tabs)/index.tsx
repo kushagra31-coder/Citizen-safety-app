@@ -17,6 +17,7 @@ import { APP_RUNTIME_VERSION, APP_VERSION } from "../../src/config/app-config";
 import {
   IncidentResponse,
   createIncidentAPI,
+  fetchBackendCapabilitiesAPI,
   fetchIncidentAPI,
   fetchLiveLocationStatusAPI,
   resolveIncidentAPI,
@@ -187,6 +188,7 @@ export default function HomeScreen() {
           setShareLocationEnabled(true);
         }
       });
+      void fetchBackendCapabilitiesAPI();
     }
 
     // Calmly check handoff migration without looping permission prompts
@@ -514,7 +516,15 @@ export default function HomeScreen() {
         locationTrail,
         handoffMode: sosHandoffModeRef.current,
       });
-      setLastSosDispatchMessage(outcome.summary);
+      const serverSmsNote =
+        savedIncident?.server_sms && savedIncident.server_sms.sent > 0
+          ? savedIncident.server_sms.mode === "live"
+            ? `Server SMS sent to ${savedIncident.server_sms.sent} guardian(s).`
+            : `Server SMS mock (${savedIncident.server_sms.provider}) simulated ${savedIncident.server_sms.sent} alert(s).`
+          : null;
+      setLastSosDispatchMessage(
+        [serverSmsNote, outcome.summary].filter(Boolean).join(" ")
+      );
     } catch (err: any) {
       setLastSosDispatchMessage(`Alert recorded locally. Dispatch error: ${err?.message || "unknown"}`);
     } finally {

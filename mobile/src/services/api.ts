@@ -1,6 +1,6 @@
 import { API_BASE_URL } from "../config/app-config";
 import { getAccessToken } from "./auth";
-import { sosDiagnostics } from "./sos-diagnostics";
+import { BackendCapabilitiesSnapshot, sosDiagnostics } from "./sos-diagnostics";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 25000;
 
@@ -9,6 +9,56 @@ export interface ApiResult<T> {
   status: number;
   data?: T;
   error?: string;
+}
+
+export async function fetchBackendCapabilitiesAPI(): Promise<BackendCapabilitiesSnapshot> {
+  const checkedAt = new Date().toISOString();
+  try {
+    const res = await fetchWithTimeout(`${API_BASE_URL}/health/capabilities`, { method: "GET" }, 8000);
+    if (!res.ok) {
+      const cap: BackendCapabilitiesSnapshot = {
+        checked: true,
+        reachable: res.status !== 404,
+        pushProvider: "unknown",
+        smsProvider: "unknown",
+        smsConfigured: false,
+        checkedAt,
+      };
+      sosDiagnostics.update({ backendCapabilities: cap }, false);
+      return cap;
+    }
+    const body = await res.json().catch(() => ({}));
+    const pushProvider =
+      body?.push_provider === "fcm" || body?.push_provider === "mock" ? body.push_provider : "unknown";
+    const smsProvider =
+      body?.sms_provider === "fast2sms" ||
+      body?.sms_provider === "msg91" ||
+      body?.sms_provider === "twilio" ||
+      body?.sms_provider === "mock"
+        ? body.sms_provider
+        : "unknown";
+    const cap: BackendCapabilitiesSnapshot = {
+      checked: true,
+      reachable: true,
+      pushProvider,
+      smsProvider,
+      smsConfigured: Boolean(body?.sms_configured),
+      checkedAt,
+    };
+    sosDiagnostics.update({ backendCapabilities: cap }, false);
+    return cap;
+  } catch {
+    const cap: BackendCapabilitiesSnapshot = {
+      checked: true,
+      reachable: false,
+      pushProvider: "unknown",
+      smsProvider: "unknown",
+      smsConfigured: false,
+      checkedAt,
+    };
+    sosDiagnostics.update({ backendCapabilities: cap }, false);
+    return cap;
+  }
 }
 
 export async function checkBackendHealthAPI(): Promise<{
@@ -37,6 +87,9 @@ export async function checkBackendHealthAPI(): Promise<{
       { lastBackendHealth: { checkedAt: new Date().toISOString(), ...health } },
       true
     );
+    if (res.ok) {
+      void fetchBackendCapabilitiesAPI();
+    }
     return health;
   } catch (err: any) {
     const latencyMs = Date.now() - start;
@@ -127,6 +180,13 @@ export interface IncidentResponse {
     note?: string;
     acknowledged_at: string;
   }>;
+  server_sms?: {
+    provider: string;
+    mode: string;
+    sent: number;
+    failed: number;
+    skipped_reason?: string | null;
+  } | null;
 }
 
 export async function createIncidentAPI(payload: CreateIncidentPayload): Promise<IncidentResponse | null> {

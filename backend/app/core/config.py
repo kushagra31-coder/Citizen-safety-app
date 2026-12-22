@@ -23,6 +23,18 @@ class Settings(BaseSettings):
     FCM_PROJECT_ID: str | None = None
     FCM_SERVICE_ACCOUNT_JSON: str | None = None
     FCM_SERVICE_ACCOUNT_FILE: str | None = None
+
+    # Tier-1 Server SMS provider ("mock" by default; keys reside ONLY in backend env)
+    SMS_PROVIDER: Literal["mock", "fast2sms", "msg91", "twilio"] = "mock"
+    FAST2SMS_API_KEY: str | None = None
+    FAST2SMS_SENDER_ID: str | None = None
+    FAST2SMS_TEMPLATE_ID: str | None = None
+    MSG91_AUTH_KEY: str | None = None
+    MSG91_TEMPLATE_ID: str | None = None
+    MSG91_SENDER_ID: str | None = None
+    TWILIO_ACCOUNT_SID: str | None = None
+    TWILIO_AUTH_TOKEN: str | None = None
+    TWILIO_FROM_NUMBER: str | None = None
     LOCATION_RETENTION_HOURS: int = 48
     APP_ENV: str = "development"
     CORS_ORIGINS: list[str] | None = None

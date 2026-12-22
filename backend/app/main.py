@@ -21,6 +21,7 @@ from app.api.v1.me import router as me_router
 from app.api.v1.safety_zones import router as safety_zones_router
 from app.core.config import settings
 from app.db.supabase import get_supabase_client
+from app.services.alert_provider import get_alert_capabilities
 
 logger = logging.getLogger("sheild.api")
 
@@ -119,6 +120,14 @@ class HealthResponse(BaseModel):
     status: str
     message: str
 
+
+class AlertCapabilitiesResponse(BaseModel):
+    status: str
+    push_provider: str
+    push_configured: bool
+    sms_provider: str
+    sms_configured: bool
+
 @app.get(f"{settings.API_V1_STR}/health/live", response_model=HealthResponse, tags=["Health"])
 def health_live():
     """
@@ -150,6 +159,13 @@ def health_ready_head():
     """HEAD readiness probe for external monitors such as UptimeRobot."""
     health_ready()
     return Response(status_code=200)
+
+
+@app.get(f"{settings.API_V1_STR}/health/capabilities", response_model=AlertCapabilitiesResponse, tags=["Health"])
+def health_capabilities():
+    """Returns non-secret alert tier capabilities (push & server SMS provider status)."""
+    caps = get_alert_capabilities()
+    return {"status": "ok", **caps}
 
 app.include_router(incidents_router, prefix=f"{settings.API_V1_STR}/incidents", tags=["Incidents"])
 app.include_router(guardians_router, prefix=f"{settings.API_V1_STR}/guardians", tags=["Guardians"])

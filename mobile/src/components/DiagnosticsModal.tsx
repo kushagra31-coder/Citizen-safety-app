@@ -232,6 +232,14 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ visible, onC
               }
               tone={snap.pushStatus.status === "registered" ? "ok" : "warn"}
             />
+            <Row
+              label="Backend push / SMS tier"
+              value={
+                snap.backendCapabilities.checked
+                  ? `push=${snap.backendCapabilities.pushProvider} · sms=${snap.backendCapabilities.smsProvider}${snap.backendCapabilities.smsConfigured ? " (live)" : " (mock/unset)"}`
+                  : "Not checked yet"
+              }
+            />
             {health ? (
               <>
                 <Row

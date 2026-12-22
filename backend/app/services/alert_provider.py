@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -293,6 +294,440 @@ def get_alert_provider(db: Any = None, owner_id: str | None = None) -> AlertProv
             raise RuntimeError("FCM_PROVIDER_REQUIRES_DB_AND_OWNER")
         return FcmAlertProvider(db=db, owner_id=owner_id)
     return MockAlertProvider()
+
+
+# ---------------------------------------------------------------------------
+# Tier-1 Server SMS Provider Abstraction (mock default; India DLT + Twilio adapters)
+# ---------------------------------------------------------------------------
+
+def _normalize_e164_phone(raw: str) -> str:
+    trimmed = (raw or "").strip()
+    digits = re.sub(r"\D", "", trimmed)
+    if len(digits) < 8:
+        return ""
+    if trimmed.startswith("+"):
+        return f"+{digits}"
+    if len(digits) == 11 and digits.startswith("0"):
+        return f"+91{digits[1:]}"
+    if len(digits) == 10:
+        return f"+91{digits}"
+    return f"+{digits}"
+
+
+def _indian_10_digit_or_full(raw: str) -> str:
+    digits = re.sub(r"\D", "", raw or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        return digits[2:]
+    if len(digits) >= 10:
+        return digits[-10:] if digits.startswith("91") and len(digits) == 12 else digits
+    return digits
+
+
+class ServerSmsProvider(Protocol):
+    provider_name: str
+    is_mock: bool
+
+    def send_sms(
+        self,
+        phone_number: str,
+        message: str,
+        incident_id: UUID,
+        guardian_id: UUID,
+        template_vars: dict[str, str] | None = None,
+    ) -> str: ...
+
+
+def _post_with_optional_client(
+    http_client: httpx.Client | None,
+    url: str,
+    *,
+    headers: dict[str, str] | None = None,
+    json_body: dict[str, Any] | None = None,
+    form_data: dict[str, str] | None = None,
+    auth: tuple[str, str] | None = None,
+) -> httpx.Response:
+    """Shared HTTP POST helper supporting an injected httpx.Client for deterministic unit tests."""
+    kwargs: dict[str, Any] = {"timeout": 10.0}
+    if headers is not None:
+        kwargs["headers"] = headers
+    if json_body is not None:
+        kwargs["json"] = json_body
+    if form_data is not None:
+        kwargs["data"] = form_data
+    if auth is not None:
+        kwargs["auth"] = auth
+
+    if http_client is not None:
+        return http_client.post(url, **kwargs)
+    with httpx.Client() as client:
+        return client.post(url, **kwargs)
+
+
+class MockSmsProvider:
+    """Default local/test SMS provider. Makes zero network calls and incurs zero cost."""
+
+    provider_name = "mock"
+    is_mock = True
+
+    def send_sms(
+        self,
+        phone_number: str,
+        message: str,
+        incident_id: UUID,
+        guardian_id: UUID,
+        template_vars: dict[str, str] | None = None,
+    ) -> str:
+        return f"mock_sms:{incident_id}:{guardian_id}"
+
+
+class Fast2SmsProvider:
+    """
+    India DLT Transactional / Service-Implicit SMS adapter (https://www.fast2sms.com/dev/bulkV2).
+    Requires TRAI DLT entity/template ID + FAST2SMS_API_KEY (~₹0.11-₹0.25/SMS + 18% GST).
+    """
+
+    provider_name = "fast2sms"
+    is_mock = False
+    ENDPOINT = "https://www.fast2sms.com/dev/bulkV2"
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        sender_id: str | None = None,
+        template_id: str | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self._api_key = (api_key or settings.FAST2SMS_API_KEY or "").strip()
+        self._sender_id = (sender_id or settings.FAST2SMS_SENDER_ID or "").strip()
+        self._template_id = (template_id or settings.FAST2SMS_TEMPLATE_ID or "").strip()
+        self._http_client = http_client
+        if not self._api_key:
+            raise RuntimeError("FAST2SMS_NOT_CONFIGURED")
+
+    def send_sms(
+        self,
+        phone_number: str,
+        message: str,
+        incident_id: UUID,
+        guardian_id: UUID,
+        template_vars: dict[str, str] | None = None,
+    ) -> str:
+        target = _indian_10_digit_or_full(phone_number)
+        if not target:
+            raise RuntimeError("INVALID_PHONE_NUMBER")
+
+        headers = {
+            "authorization": self._api_key,
+            "Content-Type": "application/json",
+        }
+        if self._template_id and self._sender_id:
+            var_vals = "|".join(
+                str(v)
+                for v in [
+                    (template_vars or {}).get("sender", "Citizen Safety user"),
+                    (template_vars or {}).get("map_url", message),
+                ]
+            )
+            payload: dict[str, Any] = {
+                "route": "dlt",
+                "sender_id": self._sender_id,
+                "message": self._template_id,
+                "variables_values": var_vals,
+                "numbers": target,
+            }
+        else:
+            # Non-DLT fallback ("q" route for testing / non-DLT accounts only)
+            payload = {
+                "route": "q",
+                "message": message[:160],
+                "numbers": target,
+            }
+
+        resp = _post_with_optional_client(
+            self._http_client,
+            self.ENDPOINT,
+            headers=headers,
+            json_body=payload,
+        )
+
+        if resp.status_code < 200 or resp.status_code >= 300:
+            raise RuntimeError(f"FAST2SMS_HTTP_{resp.status_code}")
+        data = resp.json() if resp.content else {}
+        if data.get("return") is False:
+            raise RuntimeError("FAST2SMS_REJECTED")
+        req_id = data.get("request_id") or str(incident_id)
+        return f"fast2sms:{req_id}"
+
+
+class Msg91SmsProvider:
+    """
+    India DLT Flow v5 SMS adapter (https://control.msg91.com/api/v5/flow).
+    Requires TRAI DLT approved template ID (~₹0.16-₹0.25/SMS + 18% GST).
+    """
+
+    provider_name = "msg91"
+    is_mock = False
+    ENDPOINT = "https://control.msg91.com/api/v5/flow"
+
+    def __init__(
+        self,
+        auth_key: str | None = None,
+        template_id: str | None = None,
+        sender_id: str | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self._auth_key = (auth_key or settings.MSG91_AUTH_KEY or "").strip()
+        self._template_id = (template_id or settings.MSG91_TEMPLATE_ID or "").strip()
+        self._sender_id = (sender_id or settings.MSG91_SENDER_ID or "").strip()
+        self._http_client = http_client
+        if not self._auth_key or not self._template_id:
+            raise RuntimeError("MSG91_NOT_CONFIGURED")
+
+    def send_sms(
+        self,
+        phone_number: str,
+        message: str,
+        incident_id: UUID,
+        guardian_id: UUID,
+        template_vars: dict[str, str] | None = None,
+    ) -> str:
+        e164 = _normalize_e164_phone(phone_number)
+        mobiles = e164.lstrip("+")
+        if not mobiles:
+            raise RuntimeError("INVALID_PHONE_NUMBER")
+
+        headers = {"authkey": self._auth_key, "Content-Type": "application/json"}
+        recipient_entry: dict[str, Any] = {
+            "mobiles": mobiles,
+            "var1": (template_vars or {}).get("sender", "Citizen Safety user"),
+            "var2": (template_vars or {}).get("map_url", message),
+        }
+        payload: dict[str, Any] = {
+            "template_id": self._template_id,
+            "recipients": [recipient_entry],
+        }
+        if self._sender_id:
+            payload["sender"] = self._sender_id
+
+        resp = _post_with_optional_client(
+            self._http_client,
+            self.ENDPOINT,
+            headers=headers,
+            json_body=payload,
+        )
+
+        if resp.status_code < 200 or resp.status_code >= 300:
+            raise RuntimeError(f"MSG91_HTTP_{resp.status_code}")
+        data = resp.json() if resp.content else {}
+        if data.get("type") == "error":
+            raise RuntimeError("MSG91_REJECTED")
+        req_id = data.get("request_id") or str(incident_id)
+        return f"msg91:{req_id}"
+
+
+class TwilioSmsProvider:
+    """Global Twilio Programmable SMS adapter (requires TWILIO_ACCOUNT_SID/AUTH_TOKEN/FROM_NUMBER)."""
+
+    provider_name = "twilio"
+    is_mock = False
+
+    def __init__(
+        self,
+        account_sid: str | None = None,
+        auth_token: str | None = None,
+        from_number: str | None = None,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self._sid = (account_sid or settings.TWILIO_ACCOUNT_SID or "").strip()
+        self._token = (auth_token or settings.TWILIO_AUTH_TOKEN or "").strip()
+        self._from_number = (from_number or settings.TWILIO_FROM_NUMBER or "").strip()
+        self._http_client = http_client
+        if not self._sid or not self._token or not self._from_number:
+            raise RuntimeError("TWILIO_NOT_CONFIGURED")
+
+    def send_sms(
+        self,
+        phone_number: str,
+        message: str,
+        incident_id: UUID,
+        guardian_id: UUID,
+        template_vars: dict[str, str] | None = None,
+    ) -> str:
+        to_e164 = _normalize_e164_phone(phone_number)
+        if not to_e164:
+            raise RuntimeError("INVALID_PHONE_NUMBER")
+
+        url = f"https://api.twilio.com/2010-04-01/Accounts/{self._sid}/Messages.json"
+        form = {"To": to_e164, "From": self._from_number, "Body": message[:320]}
+        resp = _post_with_optional_client(
+            self._http_client,
+            url,
+            form_data=form,
+            auth=(self._sid, self._token),
+        )
+
+        if resp.status_code < 200 or resp.status_code >= 300:
+            raise RuntimeError(f"TWILIO_HTTP_{resp.status_code}")
+        data = resp.json() if resp.content else {}
+        sid = data.get("sid") or str(incident_id)
+        return f"twilio:{sid}"
+
+
+def get_sms_provider(http_client: httpx.Client | None = None) -> ServerSmsProvider:
+    """Return configured server SMS provider (mock by default; real provider only via Render env)."""
+    choice = settings.SMS_PROVIDER
+    if choice == "fast2sms":
+        return Fast2SmsProvider(http_client=http_client)
+    if choice == "msg91":
+        return Msg91SmsProvider(http_client=http_client)
+    if choice == "twilio":
+        return TwilioSmsProvider(http_client=http_client)
+    return MockSmsProvider()
+
+
+def get_alert_capabilities() -> dict[str, Any]:
+    """Return safe, secret-free capability flags for client tier status UI."""
+    push_configured = settings.ALERT_PROVIDER == "fcm" and bool(
+        settings.FCM_SERVICE_ACCOUNT_JSON or settings.FCM_SERVICE_ACCOUNT_FILE
+    )
+    sms_provider = settings.SMS_PROVIDER
+    sms_configured = False
+    if sms_provider == "fast2sms":
+        sms_configured = bool(settings.FAST2SMS_API_KEY)
+    elif sms_provider == "msg91":
+        sms_configured = bool(settings.MSG91_AUTH_KEY and settings.MSG91_TEMPLATE_ID)
+    elif sms_provider == "twilio":
+        sms_configured = bool(
+            settings.TWILIO_ACCOUNT_SID and settings.TWILIO_AUTH_TOKEN and settings.TWILIO_FROM_NUMBER
+        )
+    return {
+        "push_provider": settings.ALERT_PROVIDER,
+        "push_configured": push_configured,
+        "sms_provider": sms_provider,
+        "sms_configured": sms_configured,
+    }
+
+
+def dispatch_server_sms_for_incident(
+    db: Any,
+    incident: dict[str, Any],
+    owner_id: str,
+    location: Any = None,
+    sms_provider: ServerSmsProvider | None = None,
+) -> dict[str, Any]:
+    """
+    Tier-1 server-side guardian SMS dispatch (no Android SEND_SMS permission needed).
+    Queries accepted guardians' phone numbers under the owner's Supabase RLS, formats
+    an SOS summary with Google Maps link, and never blocks or rolls back incident creation.
+    """
+    try:
+        provider = sms_provider or get_sms_provider()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("server_sms_provider_unavailable error_type=%s", type(exc).__name__)
+        return {
+            "provider": settings.SMS_PROVIDER,
+            "mode": "unconfigured",
+            "sent": 0,
+            "failed": 0,
+            "skipped_reason": type(exc).__name__,
+        }
+
+    raw_links = (
+        db.table("guardian_links")
+        .select("guardian_id,priority")
+        .eq("owner_id", owner_id)
+        .eq("status", "accepted")
+        .is_("revoked_at", "null")
+        .order("priority")
+        .execute()
+        .data
+    )
+    links = raw_links if isinstance(raw_links, list) else []
+    if not links:
+        return {
+            "provider": provider.provider_name,
+            "mode": "mock" if provider.is_mock else "live",
+            "sent": 0,
+            "failed": 0,
+            "skipped_reason": "no_accepted_guardians",
+        }
+
+    raw_owner = db.table("profiles").select("display_name").eq("id", owner_id).execute().data
+    owner_rows = raw_owner if isinstance(raw_owner, list) else []
+    sender_name = (owner_rows[0].get("display_name") if owner_rows else None) or "Citizen Safety user"
+
+    map_url = "GPS pending"
+    if location is not None and getattr(location, "latitude", None) is not None and getattr(location, "longitude", None) is not None:
+        map_url = f"https://maps.google.com/?q={location.latitude},{location.longitude}"
+
+    message = f"EMERGENCY SOS from {sender_name}. Live location: {map_url}. Open Citizen Safety to acknowledge."
+    sent = 0
+    failed = 0
+    seen_phones: set[str] = set()
+
+    for link in links:
+        if not isinstance(link, dict) or not link.get("guardian_id"):
+            continue
+        guardian_id = str(link["guardian_id"])
+        raw_prof = (
+            db.table("profiles")
+            .select("phone_number")
+            .eq("id", guardian_id)
+            .execute()
+            .data
+        )
+        prof_rows = raw_prof if isinstance(raw_prof, list) else []
+        phone = prof_rows[0].get("phone_number") if prof_rows else None
+        if not phone:
+            raw_inv = (
+                db.table("guardian_invites")
+                .select("phone_number")
+                .eq("owner_id", owner_id)
+                .eq("accepted_by", guardian_id)
+                .execute()
+                .data
+            )
+            inv_rows = raw_inv if isinstance(raw_inv, list) else []
+            phone = inv_rows[0].get("phone_number") if inv_rows else None
+
+        normalized = _normalize_e164_phone(phone or "")
+        if not normalized or normalized in seen_phones:
+            continue
+        seen_phones.add(normalized)
+
+        try:
+            provider.send_sms(
+                normalized,
+                message,
+                UUID(str(incident["id"])),
+                UUID(guardian_id),
+                template_vars={"sender": sender_name, "map_url": map_url},
+            )
+            sent += 1
+        except Exception as exc:  # noqa: BLE001 - isolate individual SMS failure
+            failed += 1
+            logger.warning(
+                "server_sms_failed incident_id=%s provider=%s error_type=%s",
+                incident.get("id"),
+                provider.provider_name,
+                type(exc).__name__,
+            )
+
+    logger.info(
+        "server_sms_dispatch incident_id=%s provider=%s mock=%s sent=%s failed=%s",
+        incident.get("id"),
+        provider.provider_name,
+        provider.is_mock,
+        sent,
+        failed,
+    )
+    return {
+        "provider": provider.provider_name,
+        "mode": "mock" if provider.is_mock else "live",
+        "sent": sent,
+        "failed": failed,
+        "skipped_reason": None if seen_phones else "no_guardian_phones",
+    }
 
 
 def deliver_queued_incident_alerts(db, incident_id: str, owner_id: str, provider: AlertProvider) -> None:

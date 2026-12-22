@@ -65,6 +65,20 @@ paths:
         '200': { description: Required database dependency is available. }
         '503': { description: Required database service is unavailable. }
 
+  /health/capabilities:
+    get:
+      summary: Alert channel capabilities
+      description: Returns non-secret alert provider availability for push and Tier-1 server SMS.
+      operationId: getHealthCapabilities
+      tags: [Health]
+      responses:
+        '200':
+          description: Alert provider capabilities.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertCapabilitiesResponse'
+
   /incidents:
     get:
       summary: List recent active incidents visible to the caller
@@ -983,6 +997,29 @@ components:
         message:
           type: string
           example: "Citizen Safety backend is alive"
+
+    AlertCapabilitiesResponse:
+      type: object
+      required:
+        - status
+        - push_provider
+        - push_configured
+        - sms_provider
+        - sms_configured
+      properties:
+        status:
+          type: string
+          example: "ok"
+        push_provider:
+          type: string
+          example: "fcm"
+        push_configured:
+          type: boolean
+        sms_provider:
+          type: string
+          example: "mock"
+        sms_configured:
+          type: boolean
 
     LocationPayload:
       type: object

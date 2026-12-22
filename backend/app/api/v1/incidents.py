@@ -10,6 +10,7 @@ from app.schemas.incident import (
     AcknowledgeIncidentRequest,
     AcknowledgementResponse,
     CreateIncidentRequest,
+    CreateIncidentResponse,
     IncidentDetailResponse,
     IncidentListResponse,
     IncidentResponse,
@@ -18,6 +19,7 @@ from app.schemas.incident import (
 )
 from app.services.alert_provider import (
     deliver_queued_incident_alerts,
+    dispatch_server_sms_for_incident,
     get_alert_provider,
 )
 
@@ -58,7 +60,7 @@ def _format_response(row: dict) -> dict:
 # ---------------------------------------------------------------------------
 # POST /incidents  (M1 — unchanged)
 # ---------------------------------------------------------------------------
-@router.post("", response_model=IncidentResponse, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=CreateIncidentResponse, status_code=status.HTTP_201_CREATED)
 def create_incident(
     request: CreateIncidentRequest,
     response: Response,
@@ -118,13 +120,25 @@ def create_incident(
             logger.error("incident persistence failed user_id=%s error_type=%s", user_id, type(exc).__name__)
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Incident could not be created.") from None
 
-    # Alert queueing is isolated from incident persistence and safely repeatable.
+    # Alert queueing & Tier-1 server SMS are isolated from incident persistence and safely repeatable.
+    server_sms_result: dict | None = None
     try:
         db.rpc("queue_incident_alerts", {"p_incident_id": incident["id"], "p_owner_id": user_id}).execute()
         provider = get_alert_provider(db=db, owner_id=user_id)
         deliver_queued_incident_alerts(db, incident["id"], user_id, provider)
     except Exception as exc:  # noqa: BLE001 - alert queue must not fail incident persistence.
         logger.error("alert queue failed incident_id=%s error_type=%s", incident["id"], type(exc).__name__)
+
+    if not duplicate:
+        try:
+            server_sms_result = dispatch_server_sms_for_incident(
+                db=db,
+                incident=incident,
+                owner_id=user_id,
+                location=request.location,
+            )
+        except Exception as exc:  # noqa: BLE001 - server SMS failure must never block incident creation.
+            logger.error("server_sms_unhandled incident_id=%s error_type=%s", incident["id"], type(exc).__name__)
 
     if request.location is not None and incident.get("status") in {"active", "acknowledged"}:
         try:
@@ -135,7 +149,10 @@ def create_incident(
     if duplicate:
         response.status_code = status.HTTP_200_OK
 
-    return _format_response(incident)
+    formatted = _format_response(incident)
+    if server_sms_result is not None:
+        formatted["server_sms"] = server_sms_result
+    return formatted
 
 
 # ---------------------------------------------------------------------------
