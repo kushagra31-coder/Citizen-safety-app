@@ -66,6 +66,7 @@ import {
   SosDiagnosticsSnapshot,
 } from "../../src/services/sos-diagnostics";
 import { locationTrailService, TrailPoint } from "../../src/services/location-trail";
+import { evaluateAlertTiers } from "../../src/services/alert-tiers";
 import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
 export default function HomeScreen() {
@@ -99,11 +100,10 @@ export default function HomeScreen() {
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [mapInteracting, setMapInteracting] = useState(false);
 
-  const [sosHandoffMode, setSosHandoffModeState] = useState<SosHandoffMode>(
-    isDirectSosNativeAvailable() ? "auto_silent" : "none"
-  );
+  const [sosHandoffMode, setSosHandoffModeState] = useState<SosHandoffMode>("none");
   const sosHandoffModeRef = useRef<SosHandoffMode>(sosHandoffMode);
   const [lastSosDispatchMessage, setLastSosDispatchMessage] = useState<string | null>(null);
+  const [showTierDetails, setShowTierDetails] = useState(false);
 
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
   const [safetyZones, setSafetyZones] = useState<SafetyHazardReport[]>([]);
@@ -544,6 +544,25 @@ export default function HomeScreen() {
   const primaryContact = alertableContacts[0];
   const smsIsSilentReady = diag.nativeModuleAvailable && diag.sendSmsGranted;
   const callIsDirectReady = diag.nativeModuleAvailable && diag.callPhoneGranted;
+  const tierEval = evaluateAlertTiers({
+    isAuthenticated: Boolean(session),
+    isDemoSession,
+    simulatedOffline,
+    pushStatus: diag.pushStatus.status,
+    backendCapabilities: diag.backendCapabilities,
+    nativeModuleAvailable: diag.nativeModuleAvailable,
+    sendSmsGranted: diag.sendSmsGranted,
+    callPhoneGranted: diag.callPhoneGranted,
+    notificationsEnabled: diag.notificationsEnabled,
+    isSideloaded: diag.isSideloaded,
+    androidApiLevel: diag.androidApiLevel,
+    hasContacts: alertableContacts.length > 0,
+  });
+
+  const handleOpenHandsFreeSetup = async () => {
+    await requestDirectSosPermissions();
+    await resolveAndSyncHandoffMode();
+  };
 
   const sosState: SosControlState = showCountdown
     ? "arming"
@@ -615,50 +634,92 @@ export default function HomeScreen() {
           tone={alertableContacts.length > 0 ? "ok" : "warn"}
         />
         <StatusChip
-          icon={smsIsSilentReady ? "chatbox-outline" : "alert-circle-outline"}
+          icon={smsIsSilentReady ? "flash-outline" : "chatbubble-ellipses-outline"}
           label={
             smsIsSilentReady
-              ? "Silent SMS ready"
-              : diag.nativeModuleAvailable
-              ? "SMS composer fallback"
-              : "Legacy build"
+              ? "Silent SMS on"
+              : tierEval.canReceivePushOrServerAlerts
+              ? "Cloud + Composer"
+              : "Composer + 112"
           }
-          tone={smsIsSilentReady ? "ok" : "warn"}
+          tone="ok"
         />
       </View>
 
-      {/* Non-blocking degraded-state banner when SEND_SMS / CALL_PHONE permission denied */}
-      {diag.nativeModuleAvailable && (!diag.sendSmsGranted || !diag.callPhoneGranted) ? (
-        <View style={styles.degradedCard}>
-          <Ionicons name="warning-outline" size={20} color={Colors.warning} />
+      {/* Calm tiered-alert delivery summary (zero blocking permissions needed) */}
+      <View style={styles.tierSummaryCard}>
+        <TouchableOpacity
+          onPress={() => setShowTierDetails((v) => !v)}
+          style={styles.tierSummaryHeader}
+          accessibilityRole="button"
+          accessibilityLabel={`Active alert tiers: ${tierEval.statusSummaryLine}. Tap to ${showTierDetails ? "hide" : "view"} details`}
+        >
+          <View style={styles.tierSummaryLeft}>
+            <Ionicons name="layers-outline" size={18} color={Colors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.tierSummaryTitle}>Active alert channels</Text>
+              <Text style={styles.tierSummaryLine}>{tierEval.statusSummaryLine}</Text>
+            </View>
+          </View>
+          <Ionicons
+            name={showTierDetails ? "chevron-up" : "chevron-down"}
+            size={18}
+            color={Colors.textSecondary}
+          />
+        </TouchableOpacity>
+        {showTierDetails ? (
+          <View style={styles.tierList}>
+            {tierEval.tiers.map((tier) => (
+              <View key={tier.id} style={styles.tierRow}>
+                <View style={styles.tierRowTop}>
+                  <Text style={styles.tierRowName}>
+                    {tier.tierLabel}: {tier.title}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.tierBadge,
+                      tier.state === "active"
+                        ? styles.tierBadgeActive
+                        : tier.state === "ready"
+                        ? styles.tierBadgeReady
+                        : styles.tierBadgeMuted,
+                    ]}
+                  >
+                    {tier.badgeText}
+                  </Text>
+                </View>
+                <Text style={styles.tierRowDetail}>{tier.detail}</Text>
+              </View>
+            ))}
+          </View>
+        ) : null}
+      </View>
+
+      {/* Calm, dismissible optional hands-free setup card (never blocks SOS) */}
+      {tierEval.needsHandsFreeSetup && !diag.handsFreeBannerDismissed ? (
+        <View style={styles.handsFreeInfoCard}>
+          <Ionicons name="flash-outline" size={20} color={Colors.primary} />
           <View style={{ flex: 1 }}>
-            <Text style={styles.degradedTitle}>
-              {!diag.sendSmsGranted
-                ? "Silent SMS off — SOS will open the composer"
-                : "Direct call off — SOS will open the dialer"}
-            </Text>
-            <Text style={styles.degradedSub}>
-              Grant SMS and Phone permissions once so panic alerts need no extra taps.
+            <Text style={styles.handsFreeTitle}>Optional: Enable hands-free SMS & calling</Text>
+            <Text style={styles.handsFreeSub}>
+              SOS already works via cloud push, offline SMS composer, and 112 dialer. Turn on hands-free mode if you want background SMS with zero extra taps.
             </Text>
             <View style={styles.degradedBtns}>
               <TouchableOpacity
-                onPress={async () => {
-                  await requestDirectSosPermissions();
-                  await resolveAndSyncHandoffMode();
-                }}
-                style={styles.degradedBtnPrimary}
+                onPress={() => void handleOpenHandsFreeSetup()}
+                style={styles.infoBtnPrimary}
                 accessibilityRole="button"
-                accessibilityLabel="Enable SMS and phone permissions"
+                accessibilityLabel="Enable hands-free alerts"
               >
-                <Text style={styles.degradedBtnPrimaryText}>Enable permissions</Text>
+                <Text style={styles.infoBtnPrimaryText}>Enable hands-free</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => void Linking.openSettings()}
+                onPress={() => sosDiagnostics.update({ handsFreeBannerDismissed: true }, true)}
                 style={styles.degradedBtnSecondary}
                 accessibilityRole="button"
-                accessibilityLabel="Open Android app settings"
+                accessibilityLabel="Dismiss optional hands-free card"
               >
-                <Text style={styles.degradedBtnSecondaryText}>Open settings</Text>
+                <Text style={styles.degradedBtnSecondaryText}>Not now</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -770,10 +831,13 @@ export default function HomeScreen() {
         </View>
         <TouchableOpacity
           onPress={async () => {
-            const order: SosHandoffMode[] = isDirectSosNativeAvailable()
-              ? ["auto_silent", "silent_sms", "none"]
-              : ["sms", "call", "none"];
-            const next = order[(order.indexOf(sosHandoffMode) + 1) % order.length];
+            const order: SosHandoffMode[] = smsIsSilentReady
+              ? callIsDirectReady
+                ? ["auto_silent", "silent_sms", "none"]
+                : ["silent_sms", "sms", "none"]
+              : ["none", "sms", "call"];
+            const currentIdx = order.indexOf(sosHandoffMode);
+            const next = order[(currentIdx + 1) % order.length];
             await setSosHandoffMode(next);
           }}
           style={styles.modePill}
@@ -1099,6 +1163,76 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   degradedBtnPrimaryText: { color: Colors.background, fontSize: 12, fontWeight: "800" },
+  tierSummaryCard: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+  },
+  tierSummaryHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: TouchTarget.min,
+    gap: Spacing.sm,
+  },
+  tierSummaryLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.sm,
+    flex: 1,
+  },
+  tierSummaryTitle: {
+    color: Colors.textSecondary,
+    fontSize: 11,
+    fontWeight: "700",
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
+  },
+  tierSummaryLine: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700", marginTop: 2 },
+  tierList: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: Colors.border,
+    paddingTop: Spacing.sm,
+    gap: Spacing.sm,
+  },
+  tierRow: { gap: 2 },
+  tierRowTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: Spacing.sm },
+  tierRowName: { color: Colors.textPrimary, fontSize: 12, fontWeight: "700", flex: 1 },
+  tierRowDetail: { color: Colors.textSecondary, fontSize: 11, lineHeight: 16 },
+  tierBadge: {
+    fontSize: 11,
+    fontWeight: "700",
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    overflow: "hidden",
+  },
+  tierBadgeActive: { backgroundColor: Colors.primarySoft, color: Colors.primary },
+  tierBadgeReady: { backgroundColor: Colors.surface, color: Colors.textPrimary },
+  tierBadgeMuted: { backgroundColor: Colors.backgroundDeep, color: Colors.textSecondary },
+  handsFreeInfoCard: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: Spacing.sm,
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+  },
+  handsFreeTitle: { color: Colors.textPrimary, fontSize: 13, fontWeight: "700" },
+  handsFreeSub: { color: Colors.textSecondary, fontSize: 12, marginTop: 2, lineHeight: 17 },
+  infoBtnPrimary: {
+    minHeight: TouchTarget.min,
+    paddingHorizontal: Spacing.md,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    justifyContent: "center",
+  },
+  infoBtnPrimaryText: { color: Colors.textOnPrimary, fontSize: 12, fontWeight: "800" },
   degradedBtnSecondary: {
     minHeight: TouchTarget.min,
     paddingHorizontal: Spacing.md,

@@ -532,7 +532,7 @@ export function getAlertableRelationContacts(contacts: EmergencyContact[]): Emer
 
 type HandoffModeListener = (mode: SosHandoffMode, source: HandoffModeSource) => void;
 
-let cachedHandoffMode: SosHandoffMode = isDirectSosNativeAvailable() ? "auto_silent" : "none";
+let cachedHandoffMode: SosHandoffMode = "none";
 let cachedHandoffSource: HandoffModeSource = isDirectSosNativeAvailable()
   ? "default_native"
   : "default_no_native";
@@ -658,7 +658,7 @@ export async function triggerAutomaticRelationAlerts(params: {
       callTriggered: false,
       targetPhones,
       primaryContact,
-      summary: "App-only SOS mode active — backend push alert only (no SMS/call sent).",
+      summary: "Cloud push & server alert channels dispatched (tap below for SMS composer or dialer anytime).",
     };
   }
 

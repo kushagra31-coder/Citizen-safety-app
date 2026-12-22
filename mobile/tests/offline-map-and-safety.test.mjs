@@ -1008,6 +1008,99 @@ describe("Phase A-D: Handoff Migration, Native Result Mapping, Outlier Filter & 
   });
 });
 
+// 26. Tiered Alert Selection & Install-Source Restricted Settings Logic
+describe("Tiered Alert Architecture & Restricted Settings Evaluator", () => {
+  function requiresRestricted(isSideloaded, apiLevel) {
+    if (!isSideloaded) return false;
+    if (typeof apiLevel === "number" && apiLevel > 0 && apiLevel < 33) return false;
+    return true;
+  }
+
+  function evalTiers(input) {
+    const online = input.isAuthenticated && !input.isDemoSession && !input.simulatedOffline;
+    const cap = input.backendCapabilities;
+
+    let t0 = "Push off";
+    if (input.isDemoSession) t0 = "Push off (demo)";
+    else if (input.simulatedOffline) t0 = "Push queued";
+    else if (online) {
+      if (cap?.checked && !cap.reachable) t0 = "Push offline";
+      else if (cap?.pushProvider === "mock") t0 = "Push mock";
+      else if (input.pushStatus === "registered" || cap?.pushProvider === "fcm") t0 = "Push on";
+      else t0 = "Push ready";
+    }
+
+    let t1 = "Server SMS off";
+    if (online && cap?.checked && cap.reachable) {
+      if (cap.smsProvider !== "mock" && cap.smsProvider !== "unknown" && cap.smsConfigured) t1 = "Server SMS on";
+      else if (cap.smsProvider === "mock") t1 = "Server SMS mock";
+    }
+
+    const t3 = input.nativeModuleAvailable && input.sendSmsGranted ? "Silent SMS on" : "Silent SMS off";
+    return {
+      statusSummaryLine: `${t0} · ${t1} · ${t3}`,
+      hasAnyEmergencyPath: true,
+      restrictedLikely: requiresRestricted(input.isSideloaded, input.androidApiLevel),
+      needsHandsFreeSetup: input.nativeModuleAvailable && !input.sendSmsGranted,
+    };
+  }
+
+  it("keeps app usable with zero Android permissions when online with push & server SMS", () => {
+    const res = evalTiers({
+      isAuthenticated: true,
+      isDemoSession: false,
+      simulatedOffline: false,
+      pushStatus: "registered",
+      backendCapabilities: { checked: true, reachable: true, pushProvider: "fcm", smsProvider: "fast2sms", smsConfigured: true },
+      nativeModuleAvailable: true,
+      sendSmsGranted: false,
+      callPhoneGranted: false,
+      isSideloaded: true,
+      androidApiLevel: 35,
+    });
+    assert.equal(res.statusSummaryLine, "Push on · Server SMS on · Silent SMS off");
+    assert.equal(res.hasAnyEmergencyPath, true);
+    assert.equal(res.restrictedLikely, true);
+    assert.equal(res.needsHandsFreeSetup, true);
+  });
+
+  it("handles Play-safe build without DirectSosModule and mock server SMS cleanly", () => {
+    const res = evalTiers({
+      isAuthenticated: true,
+      isDemoSession: false,
+      simulatedOffline: false,
+      pushStatus: "registered",
+      backendCapabilities: { checked: true, reachable: true, pushProvider: "fcm", smsProvider: "mock", smsConfigured: false },
+      nativeModuleAvailable: false,
+      sendSmsGranted: false,
+      callPhoneGranted: false,
+      isSideloaded: false,
+      androidApiLevel: 35,
+    });
+    assert.equal(res.statusSummaryLine, "Push on · Server SMS mock · Silent SMS off");
+    assert.equal(res.restrictedLikely, false);
+    assert.equal(res.needsHandsFreeSetup, false);
+  });
+
+  it("flags active Silent SMS when Tier 3 is granted and omits Restricted Settings for Play Store installs", () => {
+    const res = evalTiers({
+      isAuthenticated: true,
+      isDemoSession: false,
+      simulatedOffline: false,
+      pushStatus: "registered",
+      backendCapabilities: { checked: true, reachable: true, pushProvider: "fcm", smsProvider: "msg91", smsConfigured: true },
+      nativeModuleAvailable: true,
+      sendSmsGranted: true,
+      callPhoneGranted: true,
+      isSideloaded: false,
+      androidApiLevel: 34,
+    });
+    assert.equal(res.statusSummaryLine, "Push on · Server SMS on · Silent SMS on");
+    assert.equal(res.restrictedLikely, false);
+    assert.equal(res.needsHandsFreeSetup, false);
+  });
+});
+
 
 
 

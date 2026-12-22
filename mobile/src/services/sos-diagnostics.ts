@@ -61,16 +61,31 @@ export interface DiagnosticPushStatus {
   updatedAt?: string;
 }
 
+export interface BackendCapabilitiesSnapshot {
+  checked: boolean;
+  reachable: boolean;
+  pushProvider: "mock" | "fcm" | "unknown";
+  smsProvider: "mock" | "msg91" | "fast2sms" | "twilio" | "unknown";
+  smsConfigured: boolean;
+  checkedAt?: string;
+}
+
 export interface SosDiagnosticsSnapshot {
   nativeModuleAvailable: boolean;
   sendSmsGranted: boolean;
   callPhoneGranted: boolean;
+  notificationsEnabled: boolean;
+  installSource: string;
+  isSideloaded: boolean;
+  androidApiLevel: number;
+  handsFreeBannerDismissed: boolean;
   defaultSmsSubscriptionId?: number;
   handoffMode: HandoffMode;
   handoffModeSource: HandoffModeSource;
   lastSmsResult: DiagnosticSmsResult | null;
   lastCallResult: DiagnosticCallResult | null;
   lastBackendHealth: DiagnosticBackendHealth | null;
+  backendCapabilities: BackendCapabilitiesSnapshot;
   pushStatus: DiagnosticPushStatus;
   showDemoHazards: boolean;
   simulatedOffline: boolean;
@@ -295,11 +310,23 @@ const DEFAULT_SNAPSHOT: SosDiagnosticsSnapshot = {
   nativeModuleAvailable: false,
   sendSmsGranted: false,
   callPhoneGranted: false,
+  notificationsEnabled: true,
+  installSource: "unknown",
+  isSideloaded: false,
+  androidApiLevel: 0,
+  handsFreeBannerDismissed: false,
   handoffMode: "none",
   handoffModeSource: "default_no_native",
   lastSmsResult: null,
   lastCallResult: null,
   lastBackendHealth: null,
+  backendCapabilities: {
+    checked: false,
+    reachable: false,
+    pushProvider: "unknown",
+    smsProvider: "unknown",
+    smsConfigured: false,
+  },
   pushStatus: { status: "unknown" },
   showDemoHazards: false,
   simulatedOffline: false,
@@ -333,6 +360,7 @@ class SosDiagnosticsService {
           showDemoHazards: this.snapshot.showDemoHazards,
           simulatedOffline: this.snapshot.simulatedOffline,
           simulatedGpsOff: this.snapshot.simulatedGpsOff,
+          handsFreeBannerDismissed: this.snapshot.handsFreeBannerDismissed,
         })
       );
     } catch {
@@ -364,6 +392,7 @@ class SosDiagnosticsService {
           showDemoHazards: Boolean(parsed?.showDemoHazards),
           simulatedOffline: Boolean(parsed?.simulatedOffline),
           simulatedGpsOff: Boolean(parsed?.simulatedGpsOff),
+          handsFreeBannerDismissed: Boolean(parsed?.handsFreeBannerDismissed),
         };
       }
     } catch {

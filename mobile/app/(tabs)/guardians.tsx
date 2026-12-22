@@ -247,14 +247,14 @@ export default function GuardiansScreen() {
         Trusted contacts receive alerts when SOS triggers or when you start a Safe Journey.
       </Text>
 
-      {/* Calm hands-free permission setup card */}
-      {diag.nativeModuleAvailable && (!diag.sendSmsGranted || !diag.callPhoneGranted) ? (
-        <View style={styles.permissionCard}>
-          <Ionicons name="shield-outline" size={20} color={Colors.warning} />
+      {/* Calm optional hands-free setup card */}
+      {diag.nativeModuleAvailable && !diag.sendSmsGranted && !diag.handsFreeBannerDismissed ? (
+        <View style={styles.handsFreeInfoCard}>
+          <Ionicons name="flash-outline" size={20} color={Colors.primary} />
           <View style={{ flex: 1, gap: 4 }}>
-            <Text style={styles.cardTitle}>Hands-free alerts need permission</Text>
+            <Text style={styles.cardTitle}>Optional: Hands-free background alerts</Text>
             <Text style={styles.cardSub}>
-              Allow SMS and Phone once so SOS alerts guardians without opening the composer or dialer.
+              Cloud push and SMS composer already work with zero permissions. Enable hands-free only if you want silent background SMS during panic.
             </Text>
             <View style={styles.inlineRow}>
               <TouchableOpacity
@@ -262,19 +262,19 @@ export default function GuardiansScreen() {
                   await requestDirectSosPermissions();
                   await resolveAndSyncHandoffMode();
                 }}
-                style={styles.warnBtn}
+                style={styles.infoPrimaryBtn}
                 accessibilityRole="button"
-                accessibilityLabel="Grant SMS and phone permissions"
+                accessibilityLabel="Enable hands-free alerts"
               >
-                <Text style={styles.warnBtnText}>Allow now</Text>
+                <Text style={styles.primaryBtnText}>Enable hands-free</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => void Linking.openSettings()}
+                onPress={() => sosDiagnostics.update({ handsFreeBannerDismissed: true }, true)}
                 style={styles.secondaryBtn}
                 accessibilityRole="button"
-                accessibilityLabel="Open Android app settings"
+                accessibilityLabel="Dismiss optional hands-free card"
               >
-                <Text style={styles.secondaryBtnText}>Open settings</Text>
+                <Text style={styles.secondaryBtnText}>Not now</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -539,6 +539,23 @@ const styles = StyleSheet.create({
     borderColor: Colors.warningBorder,
     borderRadius: Radii.card,
     padding: Spacing.md,
+  },
+  handsFreeInfoCard: {
+    flexDirection: "row",
+    gap: Spacing.sm,
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+  },
+  infoPrimaryBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.md,
   },
   noticeCard: {
     flexDirection: "row",
