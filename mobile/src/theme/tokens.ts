@@ -83,8 +83,8 @@ export const CalmGuardianColors: ThemePalette = {
   white: "#FFFFFF",
 };
 
-/** Default active palette (Midnight Shield dark mode). */
-export const Colors = MidnightShieldColors;
+/** Calm Guardian light is the default active palette; Midnight Shield remains the dark-mode palette (design.md §2). */
+export const Colors = CalmGuardianColors;
 
 export const Spacing = {
   xs: 4,

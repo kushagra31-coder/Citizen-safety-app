@@ -1496,7 +1496,7 @@ export default function HomeScreen() {
         onRequestClose={handleCancelSosPopup}
       >
         <View style={styles.sosPopupRoot}>
-          <BlurView intensity={60} tint="dark" style={StyleSheet.absoluteFillObject} />
+          <BlurView intensity={60} tint="light" style={StyleSheet.absoluteFillObject} />
           <View style={styles.sosBlurScrim} />
 
           <View style={styles.sosPopupCard}>
