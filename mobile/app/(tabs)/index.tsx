@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   Alert,
   InteractionManager,
+  Linking,
   Modal,
   ScrollView,
   StyleSheet,
@@ -14,8 +15,9 @@ import { useRouter } from "expo-router";
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
 import { Audio } from "expo-av";
+import { BlurView } from "expo-blur";
 import { Ionicons } from "@expo/vector-icons";
-import { APP_RUNTIME_VERSION, APP_VERSION } from "../../src/config/app-config";
+import { APP_RUNTIME_VERSION, APP_VERSION, EMERGENCY_DIAL_NUMBER } from "../../src/config/app-config";
 import {
   IncidentResponse,
   createIncidentAPI,
@@ -56,6 +58,7 @@ import {
   getAlertableRelationContacts,
   resolveAndSyncHandoffMode,
   sendSMSToPhones,
+  sendWhatsAppToPhone,
   setSosHandoffMode,
   subscribeSosHandoffMode,
   triggerAutomaticRelationAlerts,
@@ -118,8 +121,10 @@ export default function HomeScreen() {
   const [sirenPlaying, setSirenPlaying] = useState(false);
   const soundRef = useRef<Audio.Sound | null>(null);
   const sirenDesiredRef = useRef(false);
+  const sirenLoadingRef = useRef(false);
   const resolvedIdsRef = useRef<Set<string>>(new Set());
 
+  const [showSosPopup, setShowSosPopup] = useState(false);
   const [showCountdown, setShowCountdown] = useState(false);
   const [countdownSeconds, setCountdownSeconds] = useState(3);
   const countdownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -450,28 +455,107 @@ export default function HomeScreen() {
     }
   };
 
-  const toggleSiren = async () => {
+  const startSirenIdempotent = async () => {
+    if (sirenDesiredRef.current && (soundRef.current || sirenLoadingRef.current)) {
+      setSirenPlaying(true);
+      return;
+    }
+    sirenDesiredRef.current = true;
+    sirenLoadingRef.current = true;
+    setSirenPlaying(true);
     try {
-      if (sirenPlaying || sirenDesiredRef.current) {
-        stopSirenImmediate();
-      } else {
-        sirenDesiredRef.current = true;
-        setSirenPlaying(true);
-        const { sound } = await Audio.Sound.createAsync(require("../../assets/siren.wav"));
-        // If user tapped "I am safe" while siren audio was still loading, abort playback immediately
-        if (!sirenDesiredRef.current) {
-          void sound.unloadAsync().catch(() => {});
-          return;
-        }
-        soundRef.current = sound;
-        await sound.setIsLoopingAsync(true);
-        await sound.playAsync();
+      const { sound } = await Audio.Sound.createAsync(require("../../assets/siren.wav"));
+      // If user cancelled/resolved while audio was still loading, abort playback immediately
+      if (!sirenDesiredRef.current) {
+        void sound.unloadAsync().catch(() => {});
+        return;
       }
+      soundRef.current = sound;
+      await sound.setIsLoopingAsync(true);
+      await sound.playAsync();
     } catch {
       sirenDesiredRef.current = false;
       setSirenPlaying(false);
       Alert.alert("Siren unavailable", "Could not start siren audio on this device.");
+    } finally {
+      sirenLoadingRef.current = false;
     }
+  };
+
+  const toggleSiren = async () => {
+    if (sirenPlaying || sirenDesiredRef.current) {
+      stopSirenImmediate();
+    } else {
+      await startSirenIdempotent();
+    }
+  };
+
+  const handleSosHoldComplete = () => {
+    // 1s hold completion: start siren immediately and open blurred SOS options popup.
+    // Do NOT automatically place a direct call or send SMS.
+    void startSirenIdempotent();
+    setShowSosPopup(true);
+  };
+
+  const handleSosPopupSendSms = async () => {
+    const msg = buildSOSBroadcastMessage({
+      latitude: gpsAllowed ? location?.latitude : undefined,
+      longitude: gpsAllowed ? location?.longitude : undefined,
+      incidentId: activeIncidentRef.current?.id,
+      isSosActive: Boolean(activeIncidentRef.current && activeIncidentRef.current.status !== "resolved"),
+      senderName: userDisplayName,
+      locationTrail,
+    });
+    const res = await sendSMSToPhones(
+      alertableContacts.map((c) => c.phone),
+      msg
+    );
+    setLastSosDispatchMessage(res.summary);
+  };
+
+  const handleSosPopupCall112 = () => {
+    void Linking.openURL(`tel:${EMERGENCY_DIAL_NUMBER}`);
+  };
+
+  const handleSosPopupAlertGuardians = () => {
+    if (activeIncidentRef.current && activeIncidentRef.current.status !== "resolved") {
+      return;
+    }
+    void fireSOSAlertRef.current("manual");
+  };
+
+  const handleSosPopupShareLive = () => {
+    setShowSosPopup(false);
+    setShowLiveShareModal(true);
+  };
+
+  const handleSosPopupWhatsApp = async () => {
+    if (!primaryContact) {
+      setShowSosPopup(false);
+      setShowLiveShareModal(true);
+      return;
+    }
+    const msg = buildSOSBroadcastMessage({
+      latitude: gpsAllowed ? location?.latitude : undefined,
+      longitude: gpsAllowed ? location?.longitude : undefined,
+      incidentId: activeIncidentRef.current?.id,
+      isSosActive: Boolean(activeIncidentRef.current && activeIncidentRef.current.status !== "resolved"),
+      senderName: userDisplayName,
+      locationTrail,
+    });
+    const res = await sendWhatsAppToPhone(primaryContact.phone, msg);
+    setLastSosDispatchMessage(res.reason);
+  };
+
+  const handleSosPopupEvidence = () => {
+    setShowSosPopup(false);
+    setShowEvidenceModal(true);
+  };
+
+  const handleCancelSosPopup = () => {
+    // Stop siren and dismiss popup WITHOUT resolving any already-created incident
+    stopSirenImmediate();
+    setShowSosPopup(false);
   };
 
   const startCountdown = (triggerType: "manual" | "shake" | "voice" = "manual") => {
@@ -504,7 +588,7 @@ export default function HomeScreen() {
 
     try {
       const clientEventId = generateSecureUUID();
-      if (!sirenDesiredRef.current) void toggleSiren();
+      if (!sirenDesiredRef.current) void startSirenIdempotent();
 
       const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
         triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
@@ -651,34 +735,278 @@ export default function HomeScreen() {
     ? outboxItems.find((o) => o.id === activeIncident.client_event_id)
     : outboxItems[0];
 
+  const hasActiveIncident = Boolean(activeIncident && activeIncident.status !== "resolved");
+  const isAckState =
+    activeIncident?.status === "acknowledged" ||
+    activeIncident?.alert_status === "guardian_acknowledged";
+  const areaSafetyEstimate =
+    location && gpsAllowed
+      ? safetyRadarService.calculateAreaSafetyScore(location.latitude, location.longitude)
+      : null;
+
   return (
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.contentContainer}
       scrollEnabled={!mapInteracting}
     >
-      {/* Header */}
-      <View style={styles.headerRow}>
-        <View style={styles.brandRow}>
-          <Ionicons name="shield-checkmark" size={26} color={Colors.primary} />
-          <View>
-            <Text style={styles.brandTitle}>Citizen Safety</Text>
-            <Text style={styles.greetingSub}>Hello, {userDisplayName}</Text>
+      {/* Interlocking Bento Dashboard (Image 6 Layout, Midnight Shield theme) */}
+      <View style={styles.bentoGrid}>
+        {/* LEFT COLUMN */}
+        <View style={styles.bentoColLeft}>
+          {/* 1. Top-left tall: Live Safe Map (single map instance) */}
+          <View style={styles.bentoMapTile}>
+            <View style={styles.bentoTileHeader}>
+              <Text style={styles.bentoTileTag} numberOfLines={1}>LIVE SAFE MAP</Text>
+              <TouchableOpacity
+                onPress={() => router.push("/offline-maps" as any)}
+                style={styles.bentoOfflineBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Open offline maps manager"
+              >
+                <Ionicons name="cloud-download-outline" size={13} color={Colors.primary} />
+                <Text style={styles.bentoOfflineText}>Cache</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.bentoMapFrame}>
+              <SafetyMap
+                latitude={gpsAllowed ? location?.latitude : null}
+                longitude={gpsAllowed ? location?.longitude : null}
+                accuracy={location?.accuracy || 12}
+                locationTrail={locationTrail}
+                safetyZones={safetyZones}
+                isSosActive={hasActiveIncident}
+                isOfflineSimulated={simulatedOffline}
+                height={196}
+                onOpenMapManager={() => router.push("/offline-maps" as any)}
+                onSendLocation={() => setShowLiveShareModal(true)}
+                onInteractionChange={setMapInteracting}
+              />
+            </View>
+
+            <View style={styles.bentoMapFooter}>
+              <Ionicons name="location-outline" size={12} color={Colors.primary} />
+              <Text style={styles.bentoMapLocality} numberOfLines={1}>
+                {localityLabel}
+                {location && gpsAllowed ? ` (±${Math.round(location.accuracy || 12)}m)` : ""}
+              </Text>
+              {hasActiveIncident ? (
+                <Text style={styles.bentoMapSosBadge}>SOS</Text>
+              ) : null}
+            </View>
           </View>
+
+          {/* 3. Middle-left: Safety Score / Pin Hazard */}
+          <View style={styles.bentoScoreTile}>
+            <View style={styles.bentoScoreTop}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.bentoScoreTag}>SAFETY SCORE</Text>
+                <Text style={styles.bentoScoreSub} numberOfLines={1}>
+                  {areaSafetyEstimate
+                    ? areaSafetyEstimate.grade === "HIGHLY_SAFE"
+                      ? "Est. Well-lit"
+                      : areaSafetyEstimate.grade === "MODERATE_CAUTION"
+                      ? "Est. Moderate"
+                      : "Est. Caution"
+                    : "GPS pending"}
+                </Text>
+              </View>
+              <View style={styles.bentoScoreBadge}>
+                <Text style={styles.bentoScoreNum}>
+                  {areaSafetyEstimate ? areaSafetyEstimate.score : "--"}
+                </Text>
+                {areaSafetyEstimate ? <Text style={styles.bentoScoreMax}>/10</Text> : null}
+              </View>
+            </View>
+
+            <TouchableOpacity
+              onPress={() => setShowHazardModal(true)}
+              style={styles.bentoPinBtn}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="Pin safety hazard or observation on map"
+            >
+              <Ionicons name="pin-outline" size={14} color={Colors.warning} />
+              <Text style={styles.bentoPinText}>Pin zone</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* 5. Bottom-left: Send Live Location */}
+          <TouchableOpacity
+            onPress={() => setShowLiveShareModal(true)}
+            activeOpacity={0.82}
+            style={styles.bentoShareTile}
+            accessibilityRole="button"
+            accessibilityLabel="Send live location to guardians"
+          >
+            <View style={styles.bentoShareHeader}>
+              <Ionicons name="share-outline" size={20} color={Colors.primary} />
+              <View
+                style={[
+                  styles.bentoSharePill,
+                  shareLocationEnabled || hasActiveIncident
+                    ? styles.bentoSharePillOn
+                    : styles.bentoSharePillOff,
+                ]}
+              >
+                <Text style={styles.bentoSharePillText}>
+                  {hasActiveIncident ? "SOS" : shareLocationEnabled ? "ON" : "OFF"}
+                </Text>
+              </View>
+            </View>
+            <Text style={styles.bentoShareTitle} numberOfLines={2}>
+              Send Live Location
+            </Text>
+            <Text style={styles.bentoShareSub} numberOfLines={1}>
+              {hasActiveIncident
+                ? "Emergency sharing on"
+                : hasPendingLiveFix
+                ? "Fix queued offline"
+                : shareLocationEnabled
+                ? "Sharing active"
+                : "Tap to share"}
+            </Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity
-          onPress={() => {
-            Alert.alert("Sign out", "Are you sure you want to sign out?", [
-              { text: "Cancel", style: "cancel" },
-              { text: "Sign out", style: "destructive", onPress: () => void signOut() },
-            ]);
-          }}
-          style={styles.iconHeaderBtn}
-          accessibilityRole="button"
-          accessibilityLabel="Sign out"
-        >
-          <Ionicons name="log-out-outline" size={20} color={Colors.textPrimary} />
-        </TouchableOpacity>
+
+        {/* RIGHT COLUMN */}
+        <View style={styles.bentoColRight}>
+          {/* 2. Top-right: User Dashboard */}
+          <View style={styles.bentoUserTile}>
+            <View style={styles.bentoUserTop}>
+              <View style={styles.bentoBrandMini}>
+                <Ionicons name="shield-checkmark" size={16} color={Colors.primary} />
+                <Text style={styles.bentoBrandText} numberOfLines={1}>
+                  Citizen Safety
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  Alert.alert("Sign out", "Are you sure you want to sign out?", [
+                    { text: "Cancel", style: "cancel" },
+                    { text: "Sign out", style: "destructive", onPress: () => void signOut() },
+                  ]);
+                }}
+                style={styles.bentoSignOutBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Sign out"
+              >
+                <Ionicons name="log-out-outline" size={17} color={Colors.textPrimary} />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.bentoGreeting} numberOfLines={1}>
+              Hello, {userDisplayName}
+            </Text>
+
+            <View
+              style={[
+                styles.bentoStatusPill,
+                hasActiveIncident
+                  ? isAckState
+                    ? styles.bentoStatusAck
+                    : styles.bentoStatusEmergency
+                  : simulatedOffline
+                  ? styles.bentoStatusWarn
+                  : styles.bentoStatusOk,
+              ]}
+            >
+              <Ionicons
+                name={
+                  hasActiveIncident
+                    ? isAckState
+                      ? "checkmark-circle-outline"
+                      : "warning-outline"
+                    : simulatedOffline
+                    ? "cloud-offline-outline"
+                    : location && gpsAllowed
+                    ? "checkmark-circle-outline"
+                    : "locate-outline"
+                }
+                size={12}
+                color={
+                  hasActiveIncident && !isAckState
+                    ? Colors.emergency
+                    : simulatedOffline
+                    ? Colors.warning
+                    : Colors.primary
+                }
+              />
+              <Text style={styles.bentoStatusText} numberOfLines={1}>
+                {hasActiveIncident
+                  ? isAckState
+                    ? "Guardian ack"
+                    : "SOS active"
+                  : simulatedOffline
+                  ? "Offline"
+                  : location && gpsAllowed
+                  ? "GPS ready"
+                  : "GPS pending"}
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              onPress={() => router.push("/guardians" as any)}
+              style={styles.bentoGuardiansBtn}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel={`Open guardians screen. ${alertableContacts.length} guardians configured`}
+            >
+              <Ionicons name="people-outline" size={14} color={Colors.primary} />
+              <Text style={styles.bentoGuardiansText} numberOfLines={1}>
+                {alertableContacts.length} guardian{alertableContacts.length === 1 ? "" : "s"}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* 4. Middle-right tall: Guardian Logs */}
+          <TouchableOpacity
+            onPress={() => router.push("/incident" as any)}
+            activeOpacity={0.82}
+            style={styles.bentoLogsTile}
+            accessibilityRole="button"
+            accessibilityLabel="Open Guardian Log and delivery status"
+          >
+            <View style={styles.bentoLogsTop}>
+              <Ionicons name="document-text-outline" size={16} color={Colors.primary} />
+              <Text style={styles.bentoLogsTag} numberOfLines={1}>
+                GUARDIAN LOGS
+              </Text>
+            </View>
+            <Text style={styles.bentoLogsTitle} numberOfLines={2}>
+              {isAckState
+                ? "Guardian acknowledged"
+                : hasActiveIncident
+                ? "Alert in progress"
+                : outboxItems.length > 0
+                ? `${outboxItems.length} queued offline`
+                : "No active alert"}
+            </Text>
+            <Text style={styles.bentoLogsSub} numberOfLines={2}>
+              {isAckState
+                ? activeIncident?.acknowledgements?.[0]?.guardian_name
+                  ? `Confirmed by ${activeIncident.acknowledgements[0].guardian_name}`
+                  : "Acknowledgement received"
+                : hasActiveIncident
+                ? `Status: ${activeIncident?.alert_status || "queued"}`
+                : "Delivery and ack trail"}
+            </Text>
+            <Text style={styles.bentoLogsCta}>Open log</Text>
+          </TouchableOpacity>
+
+          {/* 6. Bottom-right large curved tile: SOS Trigger (existing MidnightSOSControl) */}
+          <MidnightSOSControl
+            compact
+            holdDurationMs={1000}
+            sosState={sosState}
+            stateTimestamp={activeIncident?.started_at}
+            stateDetail={lastSosDispatchMessage || undefined}
+            onHoldComplete={handleSosHoldComplete}
+            onArmCountdown={(src) => startCountdown(src)}
+            onResolve={() => void handleResolveIncident()}
+          />
+        </View>
       </View>
 
       {isDemoSession ? (
@@ -823,14 +1151,81 @@ export default function HomeScreen() {
         </View>
       ) : null}
 
-      {/* Midnight Shield SOS Centerpiece */}
-      <MidnightSOSControl
-        sosState={sosState}
-        stateTimestamp={activeIncident?.started_at}
-        stateDetail={lastSosDispatchMessage || undefined}
-        onArmCountdown={(src) => startCountdown(src)}
-        onResolve={() => void handleResolveIncident()}
-      />
+      {/* Preserved SOS status & quick controls (hold button lives in the bento SOS tile above) */}
+      <View style={styles.sosStatusCompactCard}>
+        <View style={styles.sosStatusCompactTop}>
+          <Ionicons
+            name={
+              sosState === "broadcast"
+                ? "warning"
+                : sosState === "acknowledged"
+                ? "checkmark-circle"
+                : sosState === "arming"
+                ? "timer-outline"
+                : "shield-outline"
+            }
+            size={18}
+            color={
+              sosState === "broadcast"
+                ? Colors.emergency
+                : sosState === "arming"
+                ? Colors.warning
+                : Colors.primary
+            }
+          />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.sosStatusCompactTitle}>
+              {sosState === "broadcast"
+                ? "SOS broadcast active"
+                : sosState === "acknowledged"
+                ? "Guardian acknowledged"
+                : sosState === "arming"
+                ? "Arming SOS alert"
+                : "SOS ready (hold 1s above)"}
+            </Text>
+            <Text style={styles.sosStatusCompactSub}>
+              {lastSosDispatchMessage ||
+                "Hold the curved SOS tile 1s for siren & emergency options, or use the quick actions below."}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.sosQuickStrip}>
+          {hasActiveIncident ? (
+            <TouchableOpacity
+              onPress={() => void handleResolveIncident()}
+              activeOpacity={0.82}
+              style={styles.sosQuickResolveBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Mark yourself safe and resolve SOS"
+            >
+              <Ionicons name="checkmark-done-outline" size={18} color={Colors.textOnPrimary} />
+              <Text style={styles.sosQuickResolveText}>I am safe — end SOS</Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              onPress={() => startCountdown("manual")}
+              activeOpacity={0.82}
+              style={styles.sosQuickAltBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Tap to arm SOS countdown without holding"
+            >
+              <Ionicons name="radio-button-on-outline" size={17} color={Colors.emergency} />
+              <Text style={styles.sosQuickAltText}>Tap for SOS countdown</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            onPress={() => void Linking.openURL(`tel:${EMERGENCY_DIAL_NUMBER}`)}
+            activeOpacity={0.82}
+            style={styles.sosQuick112Btn}
+            accessibilityRole="button"
+            accessibilityLabel="Call 112 emergency services. Opens phone dialer"
+          >
+            <Ionicons name="call" size={17} color={Colors.textOnEmergency} />
+            <Text style={styles.sosQuick112Text}>Call 112 (opens dialer)</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
 
       {/* Explicit Active Emergency Delivery Timeline + Behavior-Labeled Controls */}
       {activeIncident && activeIncident.status !== "resolved" ? (
@@ -1040,19 +1435,13 @@ export default function HomeScreen() {
           </Text>
         </View>
 
-        <SafetyMap
-          latitude={gpsAllowed ? location?.latitude : null}
-          longitude={gpsAllowed ? location?.longitude : null}
-          accuracy={location?.accuracy || 12}
-          locationTrail={locationTrail}
-          safetyZones={safetyZones}
-          isSosActive={Boolean(activeIncident && activeIncident.status !== "resolved")}
-          isOfflineSimulated={simulatedOffline}
-          height={310}
-          onOpenMapManager={() => router.push("/offline-maps" as any)}
-          onSendLocation={() => setShowLiveShareModal(true)}
-          onInteractionChange={setMapInteracting}
-        />
+        {/* Single live map instance is mounted in the top-left Live Safe Map bento tile above */}
+        <View style={styles.mapMovedNotice}>
+          <Ionicons name="map-outline" size={16} color={Colors.primary} />
+          <Text style={styles.mapMovedNoticeText}>
+            Interactive map and travelled trace are shown in the Live Safe Map tile above.
+          </Text>
+        </View>
 
         <View style={styles.mapActionsRow}>
           <TouchableOpacity
@@ -1098,6 +1487,141 @@ export default function HomeScreen() {
           Citizen Safety v{APP_VERSION} (runtime {APP_RUNTIME_VERSION}) • Install & safety guide
         </Text>
       </TouchableOpacity>
+
+      {/* Blurred circular SOS options popup (1s hold completion) */}
+      <Modal
+        visible={showSosPopup}
+        transparent
+        animationType="fade"
+        onRequestClose={handleCancelSosPopup}
+      >
+        <View style={styles.sosPopupRoot}>
+          <BlurView intensity={60} tint="dark" style={StyleSheet.absoluteFillObject} />
+          <View style={styles.sosBlurScrim} />
+
+          <View style={styles.sosPopupCard}>
+            <Text style={styles.sosPopupHeading}>Emergency options</Text>
+            <Text style={styles.sosPopupSub}>
+              {hasActiveIncident
+                ? isAckState
+                  ? "Guardian acknowledged your active SOS incident."
+                  : "SOS incident is active. Choose an option below."
+                : "Siren active. No call or SMS sent yet — choose an action:"}
+            </Text>
+
+            <View style={styles.sosRadialStage}>
+              <View style={styles.sosRadialRing} />
+
+              {/* Center SOS / Siren indicator */}
+              <View style={styles.sosRadialCenter}>
+                <Ionicons name="warning" size={22} color={Colors.textOnEmergency} />
+                <Text style={styles.sosRadialCenterTitle}>SOS</Text>
+                <Text style={styles.sosRadialCenterBadge}>
+                  {sirenPlaying ? "SIREN ON" : "READY"}
+                </Text>
+              </View>
+
+              {/* Top: Send SMS */}
+              <TouchableOpacity
+                onPress={() => void handleSosPopupSendSms()}
+                activeOpacity={0.82}
+                style={[styles.sosRadialBtn, styles.sosRadialTop, styles.sosOptSms]}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  smsIsSilentReady
+                    ? `Send SMS to ${alertableContacts.length} guardians`
+                    : `Open SMS composer for ${alertableContacts.length} guardians`
+                }
+              >
+                <Ionicons name="chatbox-outline" size={20} color={Colors.primary} />
+                <Text style={styles.sosRadialBtnText}>Send SMS</Text>
+              </TouchableOpacity>
+
+              {/* Right: Call Emergency (112) */}
+              <TouchableOpacity
+                onPress={handleSosPopupCall112}
+                activeOpacity={0.82}
+                style={[styles.sosRadialBtn, styles.sosRadialRight, styles.sosOptCall]}
+                accessibilityRole="button"
+                accessibilityLabel="Call Emergency 112. Opens phone dialer"
+              >
+                <Ionicons name="call" size={20} color={Colors.textOnEmergency} />
+                <Text style={styles.sosRadialBtnText}>Call 112</Text>
+              </TouchableOpacity>
+
+              {/* Bottom: Alert Guardians */}
+              <TouchableOpacity
+                onPress={handleSosPopupAlertGuardians}
+                activeOpacity={0.82}
+                disabled={hasActiveIncident}
+                style={[
+                  styles.sosRadialBtn,
+                  styles.sosRadialBottom,
+                  hasActiveIncident ? styles.sosOptAlertActive : styles.sosOptAlert,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={hasActiveIncident ? "Guardians already alerted" : "Alert Guardians"}
+              >
+                <Ionicons
+                  name={hasActiveIncident ? "checkmark-circle-outline" : "shield-outline"}
+                  size={20}
+                  color={hasActiveIncident ? Colors.primary : Colors.textPrimary}
+                />
+                <Text style={styles.sosRadialBtnText}>
+                  {hasActiveIncident ? "Alerted" : "Alert Guardians"}
+                </Text>
+              </TouchableOpacity>
+
+              {/* Left: Share Live Location */}
+              <TouchableOpacity
+                onPress={handleSosPopupShareLive}
+                activeOpacity={0.82}
+                style={[styles.sosRadialBtn, styles.sosRadialLeft, styles.sosOptShare]}
+                accessibilityRole="button"
+                accessibilityLabel="Share Live Location"
+              >
+                <Ionicons name="share-outline" size={20} color={Colors.primary} />
+                <Text style={styles.sosRadialBtnText}>Live Location</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Secondary existing emergency actions below the circle */}
+            <View style={styles.sosSecondaryRow}>
+              <TouchableOpacity
+                onPress={() => void handleSosPopupWhatsApp()}
+                activeOpacity={0.82}
+                style={styles.sosSecondaryBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Share SOS via WhatsApp"
+              >
+                <Ionicons name="logo-whatsapp" size={16} color={Colors.primary} />
+                <Text style={styles.sosSecondaryText}>WhatsApp</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleSosPopupEvidence}
+                activeOpacity={0.82}
+                style={styles.sosSecondaryBtn}
+                accessibilityRole="button"
+                accessibilityLabel="Open camera evidence preview"
+              >
+                <Ionicons name="videocam-outline" size={16} color={Colors.textPrimary} />
+                <Text style={styles.sosSecondaryText}>Evidence</Text>
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              onPress={handleCancelSosPopup}
+              activeOpacity={0.85}
+              style={styles.sosCancelStopBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Cancel, stop siren, I am safe"
+            >
+              <Ionicons name="close-circle-outline" size={18} color={Colors.textPrimary} />
+              <Text style={styles.sosCancelStopText}>Cancel / Stop Siren / I&apos;m Safe</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* 3-second cancel countdown modal */}
       <Modal visible={showCountdown} transparent animationType="fade">
@@ -1548,4 +2072,627 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   modalSendText: { color: Colors.textOnEmergency, fontSize: 14, fontWeight: "800" },
+  // Interlocking Bento Dashboard (Image 6, Midnight Shield tokens)
+  bentoGrid: {
+    flexDirection: "row",
+    gap: Spacing.sm,
+    alignItems: "stretch",
+  },
+  bentoColLeft: {
+    flex: 1.06,
+    gap: Spacing.sm,
+  },
+  bentoColRight: {
+    flex: 0.94,
+    gap: Spacing.sm,
+  },
+  bentoMapTile: {
+    minHeight: 280,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: Radii.card,
+    borderBottomLeftRadius: Radii.card,
+    borderBottomRightRadius: 34,
+    padding: Spacing.sm,
+    justifyContent: "space-between",
+    overflow: "hidden",
+  },
+  bentoTileHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.xs,
+    marginBottom: Spacing.xs,
+    paddingHorizontal: Spacing.xs,
+  },
+  bentoTileTag: {
+    color: Colors.primary,
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.5,
+    fontFamily: FontFamily.heading,
+    flexShrink: 1,
+  },
+  bentoOfflineBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+  },
+  bentoOfflineText: {
+    color: Colors.primary,
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  bentoMapFrame: {
+    borderRadius: Radii.card,
+    overflow: "hidden",
+  },
+  bentoMapFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: Spacing.xs,
+    paddingHorizontal: Spacing.xs,
+  },
+  bentoMapLocality: {
+    color: Colors.textSecondary,
+    fontSize: 10,
+    fontWeight: "600",
+    flex: 1,
+  },
+  bentoMapSosBadge: {
+    color: Colors.textOnEmergency,
+    backgroundColor: Colors.emergency,
+    fontSize: 9,
+    fontWeight: "900",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: Radii.pill,
+    overflow: "hidden",
+  },
+  bentoScoreTile: {
+    minHeight: 112,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderTopLeftRadius: Radii.card,
+    borderTopRightRadius: 28,
+    borderBottomLeftRadius: Radii.card,
+    borderBottomRightRadius: Radii.modal,
+    padding: Spacing.md,
+    justifyContent: "space-between",
+    gap: Spacing.sm,
+  },
+  bentoScoreTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.xs,
+  },
+  bentoScoreTag: {
+    color: Colors.warning,
+    fontSize: 10,
+    fontWeight: "800",
+    letterSpacing: 0.5,
+  },
+  bentoScoreSub: {
+    color: Colors.textSecondary,
+    fontSize: 11,
+    fontWeight: "600",
+    marginTop: 2,
+  },
+  bentoScoreBadge: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    backgroundColor: Colors.warningSoft,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+  },
+  bentoScoreNum: {
+    color: Colors.warning,
+    fontSize: 16,
+    fontWeight: "900",
+  },
+  bentoScoreMax: {
+    color: Colors.textSecondary,
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  bentoPinBtn: {
+    minHeight: 36,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+  },
+  bentoPinText: {
+    color: Colors.textPrimary,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  bentoShareTile: {
+    minHeight: 116,
+    backgroundColor: Colors.primarySoft,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    borderTopLeftRadius: Radii.card,
+    borderTopRightRadius: Radii.modal,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: 32,
+    padding: Spacing.md,
+    justifyContent: "space-between",
+  },
+  bentoShareHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  bentoSharePill: {
+    borderRadius: Radii.pill,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+    borderWidth: 1,
+  },
+  bentoSharePillOn: {
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primaryBorder,
+  },
+  bentoSharePillOff: {
+    backgroundColor: Colors.surface,
+    borderColor: Colors.border,
+  },
+  bentoSharePillText: {
+    color: Colors.textPrimary,
+    fontSize: 9,
+    fontWeight: "800",
+  },
+  bentoShareTitle: {
+    color: Colors.textPrimary,
+    fontSize: 14,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+    marginTop: Spacing.xs,
+  },
+  bentoShareSub: {
+    color: Colors.textSecondary,
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  bentoUserTile: {
+    minHeight: 156,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderTopLeftRadius: Radii.card,
+    borderTopRightRadius: 28,
+    borderBottomLeftRadius: 28,
+    borderBottomRightRadius: Radii.card,
+    padding: Spacing.md,
+    justifyContent: "space-between",
+    gap: Spacing.xs,
+  },
+  bentoUserTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: Spacing.xs,
+  },
+  bentoBrandMini: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flexShrink: 1,
+  },
+  bentoBrandText: {
+    color: Colors.textPrimary,
+    fontSize: 12,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+    flexShrink: 1,
+  },
+  bentoSignOutBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  bentoGreeting: {
+    color: Colors.textPrimary,
+    fontSize: 15,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  bentoStatusPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    borderRadius: Radii.pill,
+    borderWidth: 1,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 4,
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+  },
+  bentoStatusOk: {
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primaryBorder,
+  },
+  bentoStatusWarn: {
+    backgroundColor: Colors.warningSoft,
+    borderColor: Colors.warningBorder,
+  },
+  bentoStatusEmergency: {
+    backgroundColor: Colors.emergencySoft,
+    borderColor: Colors.emergencyBorder,
+  },
+  bentoStatusAck: {
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primaryBorder,
+  },
+  bentoStatusText: {
+    color: Colors.textPrimary,
+    fontSize: 10,
+    fontWeight: "700",
+    flexShrink: 1,
+  },
+  bentoGuardiansBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.primaryBorder,
+    borderRadius: Radii.control,
+    paddingVertical: 6,
+  },
+  bentoGuardiansText: {
+    color: Colors.primary,
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  bentoLogsTile: {
+    minHeight: 156,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderTopLeftRadius: 30,
+    borderTopRightRadius: Radii.card,
+    borderBottomLeftRadius: 30,
+    borderBottomRightRadius: Radii.card,
+    padding: Spacing.md,
+    justifyContent: "space-between",
+  },
+  bentoLogsTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+  },
+  bentoLogsTag: {
+    color: Colors.primary,
+    fontSize: 9,
+    fontWeight: "800",
+    letterSpacing: 0.5,
+    flexShrink: 1,
+  },
+  bentoLogsTitle: {
+    color: Colors.textPrimary,
+    fontSize: 14,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+    marginTop: Spacing.xs,
+  },
+  bentoLogsSub: {
+    color: Colors.textSecondary,
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  bentoLogsCta: {
+    color: Colors.primary,
+    fontSize: 11,
+    fontWeight: "700",
+    marginTop: Spacing.xs,
+  },
+  sosStatusCompactCard: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.card,
+    padding: Spacing.md,
+    gap: Spacing.sm,
+  },
+  sosStatusCompactTop: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: Spacing.sm,
+  },
+  sosStatusCompactTitle: {
+    color: Colors.textPrimary,
+    fontSize: 14,
+    fontWeight: "700",
+    fontFamily: FontFamily.heading,
+  },
+  sosStatusCompactSub: {
+    color: Colors.textSecondary,
+    fontSize: 12,
+    lineHeight: 17,
+    marginTop: 2,
+  },
+  sosQuickStrip: {
+    flexDirection: "row",
+    gap: Spacing.sm,
+    flexWrap: "wrap",
+  },
+  sosQuickAltBtn: {
+    flex: 1,
+    minWidth: 140,
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.emergencyBorder,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  sosQuickAltText: {
+    color: Colors.textPrimary,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  sosQuickResolveBtn: {
+    flex: 1,
+    minWidth: 140,
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  sosQuickResolveText: {
+    color: Colors.textOnPrimary,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  sosQuick112Btn: {
+    flex: 1,
+    minWidth: 140,
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.emergencyDeep,
+    borderWidth: 1,
+    borderColor: Colors.emergency,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  sosQuick112Text: {
+    color: Colors.textOnEmergency,
+    fontSize: 12,
+    fontWeight: "800",
+  },
+  mapMovedNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    borderRadius: Radii.control,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+  },
+  mapMovedNoticeText: {
+    color: Colors.textSecondary,
+    fontSize: 12,
+    fontWeight: "600",
+    flexShrink: 1,
+    textAlign: "center",
+  },
+  // Blurred circular SOS popup
+  sosPopupRoot: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.md,
+  },
+  sosBlurScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: Colors.overlay,
+  },
+  sosPopupCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: Colors.surfaceMuted,
+    borderRadius: Radii.modal,
+    borderWidth: 1.5,
+    borderColor: Colors.emergencyBorder,
+    paddingVertical: Spacing.lg,
+    paddingHorizontal: Spacing.md,
+    alignItems: "center",
+    gap: Spacing.sm,
+  },
+  sosPopupHeading: {
+    color: Colors.textPrimary,
+    fontSize: 19,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  sosPopupSub: {
+    color: Colors.textSecondary,
+    fontSize: 12,
+    textAlign: "center",
+    lineHeight: 17,
+    paddingHorizontal: Spacing.sm,
+  },
+  sosRadialStage: {
+    width: 300,
+    height: 300,
+    position: "relative",
+    alignItems: "center",
+    justifyContent: "center",
+    marginVertical: Spacing.xs,
+  },
+  sosRadialRing: {
+    position: "absolute",
+    width: 214,
+    height: 214,
+    borderRadius: 107,
+    borderWidth: 1.5,
+    borderColor: Colors.emergencyBorder,
+    backgroundColor: Colors.backgroundDeep,
+  },
+  sosRadialCenter: {
+    position: "absolute",
+    left: 106,
+    top: 106,
+    width: 88,
+    height: 88,
+    borderRadius: 44,
+    backgroundColor: Colors.emergencyDeep,
+    borderWidth: 2,
+    borderColor: Colors.emergency,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sosRadialCenterTitle: {
+    color: Colors.textOnEmergency,
+    fontSize: 15,
+    fontWeight: "900",
+    letterSpacing: 1,
+  },
+  sosRadialCenterBadge: {
+    color: Colors.textOnEmergency,
+    fontSize: 9,
+    fontWeight: "800",
+    marginTop: 1,
+  },
+  sosRadialBtn: {
+    position: "absolute",
+    borderRadius: Radii.panel,
+    borderWidth: 1.5,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.xs,
+    paddingVertical: Spacing.sm,
+    gap: 4,
+  },
+  sosRadialTop: {
+    top: 0,
+    left: 96,
+    width: 108,
+    height: 74,
+  },
+  sosRadialRight: {
+    right: 0,
+    top: 112,
+    width: 92,
+    height: 76,
+  },
+  sosRadialBottom: {
+    bottom: 0,
+    left: 90,
+    width: 120,
+    height: 74,
+  },
+  sosRadialLeft: {
+    left: 0,
+    top: 112,
+    width: 92,
+    height: 76,
+  },
+  sosOptSms: {
+    backgroundColor: Colors.surface,
+    borderColor: Colors.primaryBorder,
+  },
+  sosOptCall: {
+    backgroundColor: Colors.emergencyDeep,
+    borderColor: Colors.emergency,
+  },
+  sosOptAlert: {
+    backgroundColor: Colors.emergencySoft,
+    borderColor: Colors.emergencyBorder,
+  },
+  sosOptAlertActive: {
+    backgroundColor: Colors.primarySoft,
+    borderColor: Colors.primaryBorder,
+    opacity: 0.9,
+  },
+  sosOptShare: {
+    backgroundColor: Colors.surface,
+    borderColor: Colors.primaryBorder,
+  },
+  sosRadialBtnText: {
+    color: Colors.textPrimary,
+    fontSize: 11,
+    fontWeight: "800",
+    textAlign: "center",
+  },
+  sosSecondaryRow: {
+    flexDirection: "row",
+    gap: Spacing.sm,
+    width: "100%",
+  },
+  sosSecondaryBtn: {
+    flex: 1,
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+  },
+  sosSecondaryText: {
+    color: Colors.textPrimary,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  sosCancelStopBtn: {
+    width: "100%",
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.border,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    marginTop: Spacing.xs,
+  },
+  sosCancelStopText: {
+    color: Colors.textPrimary,
+    fontSize: 13,
+    fontWeight: "800",
+  },
 });

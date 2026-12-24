@@ -26,6 +26,8 @@ interface MidnightSOSControlProps {
   stateTimestamp?: string;
   stateDetail?: string;
   holdDurationMs?: number;
+  compact?: boolean;
+  onHoldComplete?: () => void;
   onArmCountdown: (source: "manual") => void;
   onCancelArm?: () => void;
   onResolve?: () => void;
@@ -38,7 +40,7 @@ const STATE_META: Record<
   idle: {
     icon: "shield-outline",
     title: "SOS ready",
-    defaultDetail: "Hold 1.5s or tap the alternative button to arm a 3s countdown.",
+    defaultDetail: "Hold 1s or tap the alternative button to arm SOS.",
   },
   arming: {
     icon: "timer-outline",
@@ -61,7 +63,9 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
   sosState,
   stateTimestamp,
   stateDetail,
-  holdDurationMs = 1500,
+  holdDurationMs = 1000,
+  compact = false,
+  onHoldComplete,
   onArmCountdown,
   onCancelArm,
   onResolve,
@@ -108,7 +112,11 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
       progress.value = 0;
       scale.value = 1;
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      onArmCountdown("manual");
+      if (onHoldComplete) {
+        onHoldComplete();
+      } else {
+        onArmCountdown("manual");
+      }
     }, holdDurationMs);
   };
 
@@ -143,6 +151,69 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
     : null;
 
   const isEmergencyActive = sosState === "broadcast" || sosState === "acknowledged";
+
+  if (compact) {
+    if (isEmergencyActive) {
+      return (
+        <View style={styles.compactContainer}>
+          <TouchableOpacity
+            onPress={() => onHoldComplete?.()}
+            activeOpacity={0.85}
+            style={styles.compactTileActive}
+            accessibilityRole="button"
+            accessibilityLabel="SOS active. Tap to open emergency options"
+          >
+            <Ionicons
+              name={sosState === "acknowledged" ? "checkmark-circle" : "warning"}
+              size={28}
+              color={Colors.textOnEmergency}
+            />
+            <Text style={styles.compactTitle}>SOS</Text>
+            <Text style={styles.compactSub}>
+              {sosState === "acknowledged" ? "GUARDIAN ACK" : "SOS ACTIVE"}
+            </Text>
+          </TouchableOpacity>
+          {onResolve ? (
+            <TouchableOpacity
+              onPress={onResolve}
+              activeOpacity={0.82}
+              style={styles.compactResolveBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Mark yourself safe and resolve SOS"
+            >
+              <Ionicons name="checkmark-done-outline" size={16} color={Colors.textOnPrimary} />
+              <Text style={styles.compactResolveText}>I am safe</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      );
+    }
+
+    return (
+      <Animated.View style={[styles.compactContainer, buttonAnimatedStyle]}>
+        <Pressable
+          onPressIn={startHold}
+          onPressOut={cancelHold}
+          style={({ pressed }) => [
+            styles.compactTile,
+            (pressed || holding) && styles.compactTilePressed,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Hold 1 second to activate emergency SOS"
+          accessibilityHint="Starts the siren and opens emergency options without placing a call or SMS"
+        >
+          <Animated.View style={[styles.holdFill, progressAnimatedStyle]} />
+          <View style={styles.sosContent}>
+            <Ionicons name="warning" size={28} color={Colors.textOnEmergency} />
+            <Text style={styles.compactTitle}>SOS</Text>
+            <Text style={styles.compactSub}>
+              {holding ? "Keep holding" : "Hold 1s for SOS"}
+            </Text>
+          </View>
+        </Pressable>
+      </Animated.View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -188,7 +259,7 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
                   (pressed || holding) && styles.sosButtonPressed,
                 ]}
                 accessibilityRole="button"
-                accessibilityLabel="Hold 1.5 seconds to activate emergency SOS"
+                accessibilityLabel="Hold 1 second to activate emergency SOS"
                 accessibilityHint="Starts a 3-second cancellable countdown before alerting guardians"
               >
                 <Animated.View style={[styles.holdFill, progressAnimatedStyle]} />
@@ -196,7 +267,7 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
                   <Ionicons name="warning" size={28} color={Colors.textOnEmergency} />
                   <Text style={styles.sosTitle}>SOS</Text>
                   <Text style={styles.sosSub}>
-                    {holding ? "Keep holding" : "Hold 1.5s for SOS"}
+                    {holding ? "Keep holding" : "Hold 1s for SOS"}
                   </Text>
                 </View>
               </Pressable>
@@ -399,6 +470,78 @@ const styles = StyleSheet.create({
   call112Text: {
     color: Colors.textOnEmergency,
     fontSize: 14,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  compactContainer: {
+    flex: 1,
+    minHeight: 196,
+    gap: Spacing.xs,
+  },
+  compactTile: {
+    flex: 1,
+    backgroundColor: Colors.emergency,
+    borderWidth: 2,
+    borderColor: Colors.emergencyBorder,
+    borderBottomWidth: 6,
+    borderBottomColor: Colors.emergencyDeep,
+    borderTopLeftRadius: 68,
+    borderTopRightRadius: Radii.panel,
+    borderBottomLeftRadius: Radii.panel,
+    borderBottomRightRadius: Radii.modal,
+    overflow: "hidden",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: Spacing.md,
+  },
+  compactTilePressed: {
+    borderBottomWidth: 2,
+    marginTop: 4,
+  },
+  compactTileActive: {
+    flex: 1,
+    backgroundColor: Colors.emergencyDeep,
+    borderWidth: 2,
+    borderColor: Colors.emergency,
+    borderTopLeftRadius: 68,
+    borderTopRightRadius: Radii.panel,
+    borderBottomLeftRadius: Radii.panel,
+    borderBottomRightRadius: Radii.modal,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: Spacing.md,
+    gap: 2,
+  },
+  compactTitle: {
+    color: Colors.textOnEmergency,
+    fontSize: 36,
+    fontWeight: "900",
+    letterSpacing: 2,
+    fontFamily: FontFamily.heading,
+  },
+  compactSub: {
+    color: Colors.textOnEmergency,
+    fontSize: 11,
+    fontWeight: "800",
+    marginTop: 2,
+    textAlign: "center",
+    fontFamily: FontFamily.body,
+  },
+  compactResolveBtn: {
+    minHeight: 40,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+  },
+  compactResolveText: {
+    color: Colors.textOnPrimary,
+    fontSize: 12,
     fontWeight: "800",
     fontFamily: FontFamily.heading,
   },
