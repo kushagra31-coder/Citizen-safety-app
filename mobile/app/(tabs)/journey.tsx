@@ -177,7 +177,7 @@ export default function JourneyScreen() {
       });
     }
     for (const c of contacts) {
-      if (c.isSelf) continue;
+      if (c.isSelf || c.status !== "Consented") continue;
       items.push({
         key: `contact:${c.id}`,
         name: c.name,

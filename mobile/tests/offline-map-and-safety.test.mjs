@@ -530,22 +530,22 @@ describe("Emergency Contacts & WhatsApp/SMS Broadcast Formatting", () => {
     return normalizePhoneNumber(phone).replace(/\D/g, "");
   }
 
-  it("normalizes Bhagyesh Bro and Kushagra Brother phone numbers to E.164", () => {
-    assert.equal(normalizePhoneNumber("9302266309"), "+919302266309");
-    assert.equal(normalizePhoneNumber("8435841607"), "+918435841607");
-    assert.equal(normalizePhoneNumber("+91 93022-66309"), "+919302266309");
-    assert.equal(normalizePhoneNumber("08435841607"), "+918435841607");
+  it("normalizes Indian phone numbers to E.164", () => {
+    assert.equal(normalizePhoneNumber("9876543210"), "+919876543210");
+    assert.equal(normalizePhoneNumber("9876501234"), "+919876501234");
+    assert.equal(normalizePhoneNumber("+91 98765-43210"), "+919876543210");
+    assert.equal(normalizePhoneNumber("09876501234"), "+919876501234");
   });
 
   it("formats direct WhatsApp digits without '+' and Android multi-recipient SMS URI", () => {
-    const waDigits = getWhatsAppDigits("9302266309");
-    assert.equal(waDigits, "919302266309");
+    const waDigits = getWhatsAppDigits("9876543210");
+    assert.equal(waDigits, "919876543210");
     const waUrl = `whatsapp://send?phone=${waDigits}&text=${encodeURIComponent("SOS Help")}`;
-    assert.ok(waUrl.startsWith("whatsapp://send?phone=919302266309&text="));
+    assert.ok(waUrl.startsWith("whatsapp://send?phone=919876543210&text="));
 
-    const phones = [normalizePhoneNumber("9302266309"), normalizePhoneNumber("8435841607")];
+    const phones = [normalizePhoneNumber("9876543210"), normalizePhoneNumber("9876501234")];
     const smsUrl = `sms:${phones.join(",")}?body=${encodeURIComponent("SOS Help")}`;
-    assert.equal(smsUrl, "sms:+919302266309,+918435841607?body=SOS%20Help");
+    assert.equal(smsUrl, "sms:+919876543210,+919876501234?body=SOS%20Help");
   });
 });
 
@@ -769,12 +769,12 @@ describe("SOS Auto-Message and Auto-Call Relation Filtering", () => {
 
   it("prioritizes non-self relations over user's own number for auto-SMS and auto-call", () => {
     const targets = pickRelationTargets([
-      { id: "1", name: "My Number", phone: "+919302266309", isSelf: true },
-      { id: "2", name: "Mom", phone: "+918435841607", isSelf: false },
+      { id: "1", name: "My Number", phone: "+919876543210", isSelf: true },
+      { id: "2", name: "Mom", phone: "+919876501234", isSelf: false },
     ]);
     assert.equal(targets.length, 1);
     assert.equal(targets[0].name, "Mom");
-    assert.equal(`tel:${targets[0].phone}`, "tel:+918435841607");
+    assert.equal(`tel:${targets[0].phone}`, "tel:+919876501234");
   });
 });
 
@@ -977,8 +977,8 @@ describe("Phase A-D: Handoff Migration, Native Result Mapping, Outlier Filter & 
       const digits = String(p || "").replace(/\D/g, "");
       return digits.length <= 4 ? p : `••••••${digits.slice(-4)}`;
     };
-    assert.equal(mask("+919302266309"), "••••••6309");
-    assert.equal(mask("8435841607"), "••••••1607");
+    assert.equal(mask("+919876543210"), "••••••3210");
+    assert.equal(mask("9876501234"), "••••••1234");
   });
 
   it("keeps app/ and src/components/ free of hard-coded hex colors, dead domains, Delhi defaults, and 0-byte files", () => {
@@ -1224,6 +1224,197 @@ describe("Optimistic I'm Safe Resolution", () => {
     assert.equal(backendResolved, true);
     assert.equal(done.backendSynced, true);
     assert.match(done.note, /resolved on server/i);
+  });
+});
+
+// 29. Empty-Seed Emergency Contacts, Consent Gate & Non-Dialable Demo Contact (H3)
+import { createRequire } from "node:module";
+import vm from "node:vm";
+
+describe("H3: Empty-Seed Contacts, Consented Contact Gate & Non-Dialable Demo Guard", () => {
+  function loadEmergencyContactsModule() {
+    const require = createRequire(import.meta.url);
+    const ts = require("typescript");
+    const store = new Map();
+    const openedUrls = [];
+    const sharedMessages = [];
+
+    const mockAsyncStorage = {
+      async getItem(k) {
+        return store.has(k) ? store.get(k) : null;
+      },
+      async setItem(k, v) {
+        store.set(k, String(v));
+      },
+      async removeItem(k) {
+        store.delete(k);
+      },
+    };
+
+    const mockReactNative = {
+      Platform: { OS: "android", Version: 35, select: (obj) => obj.android ?? obj.default },
+      NativeModules: {},
+      PermissionsAndroid: { PERMISSIONS: { SEND_SMS: "SEND_SMS", CALL_PHONE: "CALL_PHONE" }, RESULTS: { GRANTED: "granted" } },
+      Linking: {
+        async openURL(url) {
+          openedUrls.push(url);
+        },
+        async openSettings() {},
+      },
+      Share: {
+        async share(opts) {
+          sharedMessages.push(opts?.message || "");
+        },
+      },
+    };
+
+    const cache = new Map();
+    function loadTsFile(absPath) {
+      if (cache.has(absPath)) return cache.get(absPath).exports;
+      const source = fs.readFileSync(absPath, "utf8");
+      const transpiled = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2020,
+          esModuleInterop: true,
+        },
+        fileName: absPath,
+      });
+      const mod = { exports: {} };
+      cache.set(absPath, mod);
+
+      const localRequire = (specifier) => {
+        if (specifier === "@react-native-async-storage/async-storage") {
+          return { __esModule: true, default: mockAsyncStorage, ...mockAsyncStorage };
+        }
+        if (specifier === "react-native") {
+          return mockReactNative;
+        }
+        if (specifier.startsWith(".")) {
+          const base = path.resolve(path.dirname(absPath), specifier);
+          const candidate = fs.existsSync(`${base}.ts`)
+            ? `${base}.ts`
+            : fs.existsSync(`${base}.tsx`)
+            ? `${base}.tsx`
+            : base;
+          return loadTsFile(candidate);
+        }
+        return require(specifier);
+      };
+
+      const fn = new vm.Script(`(function(exports, require, module, __filename, __dirname) {\n${transpiled.outputText}\n})`, {
+        filename: absPath,
+      }).runInThisContext();
+      fn(mod.exports, localRequire, mod, absPath, path.dirname(absPath));
+      return mod.exports;
+    }
+
+    const mod = loadTsFile(path.join(process.cwd(), "src", "services", "emergency-contacts.ts"));
+    return { mod, store, openedUrls, sharedMessages };
+  }
+
+  it("seeds an empty emergency contacts list with zero hardcoded phone numbers", async () => {
+    const { mod, store } = loadEmergencyContactsModule();
+    assert.deepEqual(mod.DEFAULT_EMERGENCY_CONTACTS, []);
+
+    const contacts = await mod.emergencyContactsService.getContacts();
+    assert.deepEqual(contacts, []);
+    assert.equal(store.get("SHEILD_EMERGENCY_CONTACTS_V1"), "[]");
+    assert.equal(store.get("SHEILD_EMERGENCY_CONTACTS_SEEDED_V1"), "1");
+
+    const reset = await mod.emergencyContactsService.resetToDefaults();
+    assert.deepEqual(reset, []);
+  });
+
+  it("blocks SOS readiness when no consented non-self contact exists and allows consented contacts or cloud guardians", () => {
+    const { mod } = loadEmergencyContactsModule();
+
+    assert.equal(mod.hasConsentedEmergencyContact([], 0), false);
+    assert.equal(
+      mod.hasConsentedEmergencyContact(
+        [{ id: "p1", name: "Pending Friend", phone: "+919876543210", relation: "Friend", status: "Pending" }],
+        0
+      ),
+      false
+    );
+    assert.equal(
+      mod.hasConsentedEmergencyContact(
+        [{ id: "s1", name: "Self", phone: "+919876543210", relation: "Self", isSelf: true, status: "Consented" }],
+        0
+      ),
+      false
+    );
+
+    // Accepted cloud guardian unlocks SOS even without a local phone contact
+    assert.equal(mod.hasConsentedEmergencyContact([], 1), true);
+
+    // Explicit Consented non-self contact unlocks SOS
+    const consented = [
+      { id: "c1", name: "Trusted Mom", phone: "+919876501234", relation: "Emergency Contact", isSelf: false, status: "Consented" },
+    ];
+    assert.equal(mod.hasConsentedEmergencyContact(consented, 0), true);
+    assert.equal(mod.getAlertableRelationContacts(consented).length, 1);
+  });
+
+  it("blocks automatic SOS relation alerts when contact list is empty", async () => {
+    const { mod, openedUrls } = loadEmergencyContactsModule();
+    const outcome = await mod.triggerAutomaticRelationAlerts({
+      latitude: 22.7196,
+      longitude: 75.8577,
+      handoffMode: "sms",
+    });
+
+    assert.equal(outcome.smsTriggered, false);
+    assert.equal(outcome.callTriggered, false);
+    assert.deepEqual(outcome.targetPhones, []);
+    assert.match(outcome.summary, /Add an emergency contact first/i);
+    assert.equal(openedUrls.length, 0);
+  });
+
+  it("supports fake 00000-style demo placeholder only in demo session without persisting or dialing", async () => {
+    const { mod, store, openedUrls } = loadEmergencyContactsModule();
+
+    // Not active outside demo session
+    const outsideDemo = await mod.emergencyContactsService.loadDemoPlaceholderContact();
+    assert.deepEqual(outsideDemo, []);
+
+    // Active inside demo session (in-memory only)
+    mod.emergencyContactsService.setDemoSessionActive(true);
+    const demoContacts = await mod.emergencyContactsService.loadDemoPlaceholderContact();
+    assert.equal(demoContacts.length, 1);
+    assert.equal(demoContacts[0].isDemo, true);
+    assert.equal(mod.isNonDialablePlaceholderPhone(demoContacts[0].phone), true);
+    assert.equal(mod.hasConsentedEmergencyContact(demoContacts, 0), true);
+
+    // Never persisted to real AsyncStorage contact list
+    assert.equal(store.get("SHEILD_EMERGENCY_CONTACTS_V1"), "[]");
+
+    // Must never dial, send SMS, or open WhatsApp for the 00000 demo number
+    const autoOutcome = await mod.triggerAutomaticRelationAlerts({
+      latitude: 22.7196,
+      longitude: 75.8577,
+      handoffMode: "sms",
+    });
+    assert.equal(autoOutcome.smsTriggered, false);
+    assert.equal(autoOutcome.callTriggered, false);
+    assert.match(autoOutcome.summary, /cannot dial/i);
+
+    const callRes = await mod.callPhoneNumber(demoContacts[0].phone);
+    assert.equal(callRes.ok, false);
+    assert.equal(callRes.mode, "failed");
+
+    const smsRes = await mod.sendSMSToPhones([demoContacts[0].phone], "Test SOS");
+    assert.equal(smsRes.ok, false);
+    assert.equal(smsRes.mode, "skipped");
+
+    const waRes = await mod.sendWhatsAppToPhone(demoContacts[0].phone, "Test SOS");
+    assert.equal(waRes.mode, "failed");
+    assert.equal(openedUrls.length, 0, "Fake 00000 demo contact must never invoke Linking.openURL");
+
+    // Clears automatically when demo session ends
+    mod.emergencyContactsService.setDemoSessionActive(false);
+    const afterSignOut = await mod.emergencyContactsService.getContacts();
+    assert.deepEqual(afterSignOut, []);
   });
 });
 

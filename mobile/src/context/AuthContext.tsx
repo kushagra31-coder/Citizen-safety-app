@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { Session, User } from "@supabase/supabase-js";
 import { supabase } from "../services/supabase";
 import { signInWithEmail, signUpWithEmail, signOut as authSignOut } from "../services/auth";
+import { emergencyContactsService } from "../services/emergency-contacts";
 import { registerPushDeviceForSession, unregisterPushDevice } from "../services/push-notifications";
 
 interface AuthContextType {
@@ -139,6 +140,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const isDemoSession = session?.access_token === "mock-demo-access-token";
+
+  useEffect(() => {
+    emergencyContactsService.setDemoSessionActive(isDemoSession);
+  }, [isDemoSession]);
 
   return (
     <AuthContext.Provider value={{ session, user, loading, isDemoSession, signIn, signUp, signOut, loginAsDemo }}>

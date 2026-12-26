@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Linking,
@@ -10,6 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
 import { Audio } from "expo-av";
 import * as Location from "expo-location";
 import { Ionicons } from "@expo/vector-icons";
@@ -24,12 +25,16 @@ import {
   ShakeSensitivity,
   shakeDetector,
 } from "../../src/services/shake-detector";
-import { createIncidentAPI } from "../../src/services/api";
+import { createIncidentAPI, fetchGuardiansAPI } from "../../src/services/api";
 import { offlineOutbox } from "../../src/services/offline-outbox";
 import {
+  EmergencyContact,
+  emergencyContactsService,
   getSosHandoffMode,
+  hasConsentedEmergencyContact,
   triggerAutomaticRelationAlerts,
 } from "../../src/services/emergency-contacts";
+import { useAuth } from "../../src/context/AuthContext";
 import { Colors, FontFamily, Radii, Spacing, TouchTarget } from "../../src/theme/tokens";
 
 const VOICE_CONFIRM_SECONDS = 5;
@@ -42,6 +47,11 @@ const HELPLINES = [
 ];
 
 export default function TriggersScreen() {
+  const router = useRouter();
+  const { session, isDemoSession } = useAuth();
+  const [contacts, setContacts] = useState<EmergencyContact[]>([]);
+  const [acceptedCloudCount, setAcceptedCloudCount] = useState(0);
+  const acceptedCloudCountRef = useRef(0);
   const [shakeEnabled, setShakeEnabled] = useState(() => shakeDetector.isEnabled());
   const [shakeSensitivity, setShakeSensitivity] = useState<ShakeSensitivity>(() =>
     shakeDetector.getSensitivity()
@@ -76,8 +86,10 @@ export default function TriggersScreen() {
   }, [shakeSensitivity]);
 
   useEffect(() => {
+    const unsubContacts = emergencyContactsService.subscribe(setContacts);
     const unsub = shakeDetector.subscribeSamples(setAccelSample);
     return () => {
+      unsubContacts();
       unsub();
       if (confirmTimerRef.current) clearInterval(confirmTimerRef.current);
       void voiceTriggerEngine.stopListening();
@@ -86,6 +98,32 @@ export default function TriggersScreen() {
       }
     };
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      if (!session?.access_token || isDemoSession) {
+        setAcceptedCloudCount(0);
+        acceptedCloudCountRef.current = 0;
+        return () => {
+          active = false;
+        };
+      }
+      void fetchGuardiansAPI().then((rows) => {
+        if (!active) return;
+        const count = Array.isArray(rows)
+          ? rows.filter((r: any) => !r?.revoked_at && (!r?.status || r.status === "accepted")).length
+          : 0;
+        setAcceptedCloudCount(count);
+        acceptedCloudCountRef.current = count;
+      });
+      return () => {
+        active = false;
+      };
+    }, [session?.access_token, isDemoSession])
+  );
+
+  const hasConsentedContact = hasConsentedEmergencyContact(contacts, acceptedCloudCount);
 
   const cancelVoiceConfirm = () => {
     if (confirmTimerRef.current) {
@@ -96,7 +134,20 @@ export default function TriggersScreen() {
     setSensorBanner("Voice alert cancelled — no SOS was sent.");
   };
 
-  const openVoiceConfirmWindow = (phrase: string) => {
+  const openVoiceConfirmWindow = async (phrase: string) => {
+    const latestContacts = await emergencyContactsService.getContacts();
+    if (!hasConsentedEmergencyContact(latestContacts, acceptedCloudCountRef.current)) {
+      setSensorBanner("Blocked: add an emergency contact first in Guardians before using SOS triggers.");
+      Alert.alert(
+        "Add an emergency contact first",
+        "Voice and Shake SOS triggers are blocked until you add at least one consented guardian contact.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Add contact", onPress: () => router.push("/guardians" as any) },
+        ]
+      );
+      return;
+    }
     if (confirmTimerRef.current) clearInterval(confirmTimerRef.current);
     setPendingVoiceConfirm({ phrase, secondsLeft: VOICE_CONFIRM_SECONDS });
     confirmTimerRef.current = setInterval(() => {
@@ -125,7 +176,7 @@ export default function TriggersScreen() {
         },
         onKeywordDetected: (phrase) => {
           setVoiceEnabled(false);
-          openVoiceConfirmWindow(phrase);
+          void openVoiceConfirmWindow(phrase);
         },
       });
       if (!ok) setVoiceEnabled(false);
@@ -139,6 +190,11 @@ export default function TriggersScreen() {
 
   const dispatchSensorSOS = async (trigger: "voice_keyword" | "shake", phrase: string) => {
     if (isFiringRef.current) return;
+    const latestContacts = await emergencyContactsService.getContacts();
+    if (!hasConsentedEmergencyContact(latestContacts, acceptedCloudCountRef.current)) {
+      setSensorBanner("Blocked: add an emergency contact first in Guardians before sending SOS.");
+      return;
+    }
     isFiringRef.current = true;
     try {
       const clientEventId = generateSecureUUID();
@@ -228,6 +284,29 @@ export default function TriggersScreen() {
       <Text style={styles.sub}>
         Configure shake gesture detection, voice phrase confirmation, and emergency helplines.
       </Text>
+
+      {!hasConsentedContact ? (
+        <View style={styles.blockedCard}>
+          <View style={styles.titleGroup}>
+            <Ionicons name="person-add-outline" size={22} color={Colors.warning} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.cardTitle}>Add an emergency contact first</Text>
+              <Text style={styles.cardSub}>
+                Shake and Voice SOS triggers are blocked until at least one consented contact exists.
+              </Text>
+            </View>
+          </View>
+          <TouchableOpacity
+            onPress={() => router.push("/guardians" as any)}
+            style={styles.blockedAddBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Add an emergency contact first"
+          >
+            <Ionicons name="person-add-outline" size={18} color={Colors.textOnPrimary} />
+            <Text style={styles.blockedAddBtnText}>Add emergency contact</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {sensorBanner ? (
         <View style={styles.bannerCard} accessibilityLiveRegion="polite">
@@ -370,7 +449,7 @@ export default function TriggersScreen() {
         ) : null}
 
         <TouchableOpacity
-          onPress={() => openVoiceConfirmWindow("test phrase")}
+          onPress={() => void openVoiceConfirmWindow("test phrase")}
           style={styles.testConfirmBtn}
           accessibilityRole="button"
           accessibilityLabel="Test voice confirmation countdown"
@@ -506,6 +585,25 @@ const styles = StyleSheet.create({
     padding: Spacing.md,
   },
   bannerText: { color: Colors.textPrimary, fontSize: 12, flex: 1 },
+  blockedCard: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.panel,
+    padding: Spacing.lg,
+    gap: Spacing.md,
+  },
+  blockedAddBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+  },
+  blockedAddBtnText: { color: Colors.textOnPrimary, fontSize: 14, fontWeight: "800" },
   card: {
     backgroundColor: Colors.surfaceMuted,
     borderWidth: 1,

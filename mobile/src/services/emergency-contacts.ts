@@ -31,6 +31,7 @@ export interface EmergencyContact {
   relation: string;
   isSelf?: boolean;
   status: "Consented" | "Pending";
+  isDemo?: boolean;
 }
 
 export interface SmsDispatchResult {
@@ -59,27 +60,36 @@ const SOS_HANDOFF_MODE_V2_KEY = "SHEILD_SOS_HANDOFF_MODE_V2";
 const SOS_HANDOFF_MODE_V3_KEY = "SHEILD_SOS_HANDOFF_MODE_V3";
 
 /**
- * Neutral default seed — never assumes family relation ("Son", "Brother", etc.).
- * Users can edit name, phone, relation, and self flag in Guardians at any time.
+ * Fresh installs start empty — SOS never routes to hardcoded phone numbers.
+ * Users must add and consent at least one emergency contact before arming SOS.
  */
-export const DEFAULT_EMERGENCY_CONTACTS: EmergencyContact[] = [
-  {
-    id: "contact-primary-1",
-    name: "Primary Contact 1",
-    phone: "+919302266309",
-    relation: "Emergency Contact",
-    isSelf: false,
-    status: "Consented",
-  },
-  {
-    id: "contact-primary-2",
-    name: "Primary Contact 2",
-    phone: "+918435841607",
-    relation: "Emergency Contact",
-    isSelf: false,
-    status: "Consented",
-  },
-];
+export const DEFAULT_EMERGENCY_CONTACTS: EmergencyContact[] = [];
+
+/**
+ * Clearly fake non-dialable placeholder available only on explicit opt-in during local demo sessions.
+ */
+export const DEMO_PLACEHOLDER_PHONE = "00000-00000";
+
+export const DEMO_EMERGENCY_CONTACT: EmergencyContact = {
+  id: "demo-contact-placeholder",
+  name: "Demo Guardian (cannot dial)",
+  phone: DEMO_PLACEHOLDER_PHONE,
+  relation: "Demo Placeholder",
+  isSelf: false,
+  status: "Consented",
+  isDemo: true,
+};
+
+/**
+ * Returns true for clearly fake 00000-style placeholder numbers or malformed numbers
+ * that must never be handed to tel: dialers, SMS composers, or WhatsApp.
+ */
+export function isNonDialablePlaceholderPhone(phone: string): boolean {
+  const digits = (phone || "").replace(/\D/g, "");
+  if (digits.length < 8) return true;
+  const last10 = digits.slice(-10);
+  return /^0+$/.test(digits) || /^0+$/.test(last10) || /^0{5,}/.test(last10);
+}
 
 /**
  * Normalizes a phone number into E.164 format (defaults 10-digit Indian numbers to +91).
@@ -146,6 +156,12 @@ export async function sendWhatsAppToPhone(
   phone: string,
   message: string
 ): Promise<{ mode: "whatsapp" | "wa_me" | "share" | "failed"; reason: string }> {
+  if (isNonDialablePlaceholderPhone(phone)) {
+    return {
+      mode: "failed",
+      reason: "Demo placeholder number (00000-style) cannot open WhatsApp",
+    };
+  }
   const digits = getWhatsAppDigits(phone);
   if (!digits) {
     try {
@@ -346,7 +362,28 @@ export async function sendSMSToPhones(
   options?: { allowComposerFallback?: boolean }
 ): Promise<SmsDispatchResult> {
   const allowComposerFallback = options?.allowComposerFallback ?? true;
-  const cleaned = phones.map(normalizePhoneNumber).filter((p) => p.length >= 8);
+  const normalizedPhones = phones.map(normalizePhoneNumber).filter((p) => p.length >= 8);
+  if (normalizedPhones.length > 0 && normalizedPhones.every((p) => isNonDialablePlaceholderPhone(p))) {
+    const diagnostic: DiagnosticSmsResult = {
+      timestamp: new Date().toISOString(),
+      mode: "none",
+      proofLevel: "skipped",
+      sentCount: 0,
+      failedCount: 0,
+      permissionDenied: false,
+      recipients: [],
+      reason: "Demo placeholder numbers cannot send SMS",
+    };
+    sosDiagnostics.update({ lastSmsResult: diagnostic }, true);
+    return {
+      ok: false,
+      mode: "skipped",
+      summary: "Demo placeholder contact (00000-style) cannot send real SMS.",
+      reason: diagnostic.reason,
+      diagnostic,
+    };
+  }
+  const cleaned = normalizedPhones.filter((p) => !isNonDialablePlaceholderPhone(p));
 
   if (cleaned.length === 0) {
     const diagnostic: DiagnosticSmsResult = {
@@ -427,19 +464,25 @@ export async function callPhoneNumber(
   const allowDialerFallback = options?.allowDialerFallback ?? true;
   const normalized = normalizePhoneNumber(phone);
 
-  if (normalized.replace(/\D/g, "").length < 8) {
+  if (isNonDialablePlaceholderPhone(normalized)) {
     const diagnostic: DiagnosticCallResult = {
       timestamp: new Date().toISOString(),
       mode: "none",
       started: false,
       permissionDenied: false,
-      reason: "Invalid phone number",
+      reason:
+        normalized.replace(/\D/g, "").length < 8
+          ? "Invalid phone number"
+          : "Demo placeholder number cannot dial",
     };
     sosDiagnostics.update({ lastCallResult: diagnostic }, true);
     return {
       ok: false,
       mode: "failed",
-      summary: "Invalid guardian phone number.",
+      summary:
+        normalized.replace(/\D/g, "").length < 8
+          ? "Invalid guardian phone number."
+          : "Demo placeholder contact (00000-style) cannot dial.",
       reason: diagnostic.reason,
       diagnostic,
     };
@@ -522,12 +565,30 @@ export async function callPhoneNumber(
   }
 }
 
-export function getAlertableRelationContacts(contacts: EmergencyContact[]): EmergencyContact[] {
-  const relations = contacts.filter(
-    (c) => !c.isSelf && normalizePhoneNumber(c.phone).replace(/\D/g, "").length >= 8
+/**
+ * Returns explicitly consented, non-self contacts with >= 8 phone digits.
+ */
+export function getConsentedEmergencyContacts(contacts: EmergencyContact[]): EmergencyContact[] {
+  return contacts.filter(
+    (c) =>
+      c.status === "Consented" &&
+      !c.isSelf &&
+      normalizePhoneNumber(c.phone).replace(/\D/g, "").length >= 8
   );
-  if (relations.length > 0) return relations;
-  return contacts.filter((c) => normalizePhoneNumber(c.phone).replace(/\D/g, "").length >= 8);
+}
+
+/**
+ * Returns true when at least one consented emergency contact exists (local consented relation or accepted cloud guardian).
+ */
+export function hasConsentedEmergencyContact(
+  contacts: EmergencyContact[],
+  acceptedCloudGuardiansCount: number = 0
+): boolean {
+  return getConsentedEmergencyContacts(contacts).length > 0 || acceptedCloudGuardiansCount > 0;
+}
+
+export function getAlertableRelationContacts(contacts: EmergencyContact[]): EmergencyContact[] {
+  return getConsentedEmergencyContacts(contacts);
 }
 
 type HandoffModeListener = (mode: SosHandoffMode, source: HandoffModeSource) => void;
@@ -643,17 +704,28 @@ export async function triggerAutomaticRelationAlerts(params: {
 }): Promise<AutoAlertDispatchOutcome> {
   const allContacts = await emergencyContactsService.getContacts();
   const targets = getAlertableRelationContacts(allContacts);
-  const targetPhones = targets.map((c) => normalizePhoneNumber(c.phone)).filter(Boolean);
-  const primaryContact = targets[0];
-
-  if (targetPhones.length === 0) {
+  if (targets.length === 0) {
     return {
       smsTriggered: false,
       callTriggered: false,
       targetPhones: [],
-      summary: "No emergency contacts configured — add a guardian phone number.",
+      summary: "Add an emergency contact first — no consented guardian contact configured.",
     };
   }
+
+  const realTargets = targets.filter((c) => !c.isDemo && !isNonDialablePlaceholderPhone(c.phone));
+  if (realTargets.length === 0) {
+    return {
+      smsTriggered: false,
+      callTriggered: false,
+      targetPhones: [],
+      primaryContact: targets[0],
+      summary: "Demo mode: fake placeholder contact (00000-00000) cannot dial or send real SMS.",
+    };
+  }
+
+  const targetPhones = realTargets.map((c) => normalizePhoneNumber(c.phone)).filter(Boolean);
+  const primaryContact = realTargets[0];
 
   const mode = params.handoffMode ?? (await getSosHandoffMode());
   if (mode === "none") {
@@ -720,10 +792,42 @@ export async function triggerAutomaticRelationAlerts(params: {
 class EmergencyContactsService {
   private listeners: Set<ContactsListener> = new Set();
   private cache: EmergencyContact[] | null = null;
+  private demoModeActive = false;
+  private demoContacts: EmergencyContact[] = [];
+
+  private combineWithDemo(persisted: EmergencyContact[]): EmergencyContact[] {
+    if (!this.demoModeActive || this.demoContacts.length === 0) {
+      return [...persisted];
+    }
+    return [...persisted, ...this.demoContacts];
+  }
 
   private notify(contacts: EmergencyContact[]) {
     this.cache = [...contacts];
     this.listeners.forEach((cb) => cb([...contacts]));
+  }
+
+  public setDemoSessionActive(active: boolean): void {
+    if (this.demoModeActive === active) return;
+    this.demoModeActive = active;
+    if (!active) {
+      this.demoContacts = [];
+      this.cache = this.cache ? this.cache.filter((c) => !c.isDemo) : null;
+    }
+    void this.getContacts().then((list) => this.notify(list));
+  }
+
+  public async loadDemoPlaceholderContact(): Promise<EmergencyContact[]> {
+    const persisted = await this.getPersistedContacts();
+    if (!this.demoModeActive) {
+      return persisted;
+    }
+    if (!this.demoContacts.some((c) => c.id === DEMO_EMERGENCY_CONTACT.id)) {
+      this.demoContacts = [{ ...DEMO_EMERGENCY_CONTACT }];
+    }
+    const combined = this.combineWithDemo(persisted);
+    this.notify(combined);
+    return combined;
   }
 
   public subscribe(listener: ContactsListener): () => void {
@@ -738,7 +842,7 @@ class EmergencyContactsService {
     };
   }
 
-  public async getContacts(): Promise<EmergencyContact[]> {
+  private async getPersistedContacts(): Promise<EmergencyContact[]> {
     try {
       const [raw, seeded] = await Promise.all([
         AsyncStorage.getItem(CONTACTS_STORAGE_KEY),
@@ -748,26 +852,33 @@ class EmergencyContactsService {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && (parsed.length > 0 || seeded === "1")) {
-          this.cache = parsed;
           return parsed;
         }
       }
 
       await AsyncStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(DEFAULT_EMERGENCY_CONTACTS));
       await AsyncStorage.setItem(CONTACTS_SEEDED_KEY, "1");
-      this.cache = [...DEFAULT_EMERGENCY_CONTACTS];
       return [...DEFAULT_EMERGENCY_CONTACTS];
     } catch (err) {
-      console.warn("[EmergencyContacts] Failed reading storage, returning defaults:", err);
+      console.warn("[EmergencyContacts] Failed reading storage, returning empty list:", err);
       return [...DEFAULT_EMERGENCY_CONTACTS];
     }
   }
 
+  public async getContacts(): Promise<EmergencyContact[]> {
+    const persisted = await this.getPersistedContacts();
+    const combined = this.combineWithDemo(persisted);
+    this.cache = [...combined];
+    return combined;
+  }
+
   public async saveContacts(contacts: EmergencyContact[]): Promise<EmergencyContact[]> {
-    await AsyncStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(contacts));
+    const persistedOnly = contacts.filter((c) => !c.isDemo);
+    await AsyncStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(persistedOnly));
     await AsyncStorage.setItem(CONTACTS_SEEDED_KEY, "1");
-    this.notify(contacts);
-    return contacts;
+    const combined = this.combineWithDemo(persistedOnly);
+    this.notify(combined);
+    return combined;
   }
 
   public async addContact(input: {
@@ -805,6 +916,9 @@ class EmergencyContactsService {
     id: string,
     patch: Partial<Pick<EmergencyContact, "name" | "phone" | "relation" | "isSelf">>
   ): Promise<EmergencyContact[]> {
+    if (id === DEMO_EMERGENCY_CONTACT.id) {
+      throw new Error("Demo placeholder contact cannot be edited. Add a real contact instead.");
+    }
     const current = await this.getContacts();
     const updated = current.map((c) => {
       if (c.id !== id) return c;
@@ -840,11 +954,19 @@ class EmergencyContactsService {
   }
 
   public async removeContact(id: string): Promise<EmergencyContact[]> {
-    const current = await this.getContacts();
-    return this.saveContacts(current.filter((c) => c.id !== id));
+    if (id === DEMO_EMERGENCY_CONTACT.id) {
+      this.demoContacts = this.demoContacts.filter((c) => c.id !== id);
+      const persisted = await this.getPersistedContacts();
+      const combined = this.combineWithDemo(persisted);
+      this.notify(combined);
+      return combined;
+    }
+    const persisted = await this.getPersistedContacts();
+    return this.saveContacts(persisted.filter((c) => c.id !== id));
   }
 
   public async resetToDefaults(): Promise<EmergencyContact[]> {
+    this.demoContacts = [];
     return this.saveContacts([...DEFAULT_EMERGENCY_CONTACTS]);
   }
 }

@@ -26,6 +26,10 @@ interface MidnightSOSControlProps {
   stateTimestamp?: string;
   stateDetail?: string;
   holdDurationMs?: number;
+  blockedReason?: string;
+  onAddContactPress?: () => void;
+  isDemoSession?: boolean;
+  onUseDemoContactPress?: () => void;
   onArmCountdown: (source: "manual") => void;
   onCancelArm?: () => void;
   onResolve?: () => void;
@@ -62,6 +66,10 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
   stateTimestamp,
   stateDetail,
   holdDurationMs = 1500,
+  blockedReason,
+  onAddContactPress,
+  isDemoSession = false,
+  onUseDemoContactPress,
   onArmCountdown,
   onCancelArm,
   onResolve,
@@ -79,7 +87,7 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
       .then((enabled) => {
         if (active) setReduceMotion(Boolean(enabled));
       })
-      .catch(() => {});
+      .catch(() => { });
     const sub = AccessibilityInfo.addEventListener("reduceMotionChanged", (enabled) => {
       setReduceMotion(Boolean(enabled));
     });
@@ -91,7 +99,7 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
   }, []);
 
   const startHold = () => {
-    if (sosState === "broadcast" || sosState === "acknowledged") return;
+    if (blockedReason || sosState === "broadcast" || sosState === "acknowledged") return;
     firedRef.current = false;
     setHolding(true);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -132,17 +140,17 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
     width: `${Math.round(progress.value * 100)}%`,
   }));
 
+  const isEmergencyActive = sosState === "broadcast" || sosState === "acknowledged";
+  const isBlocked = Boolean(blockedReason) && !isEmergencyActive;
   const effectiveState: SosControlState = holding ? "arming" : sosState;
   const meta = STATE_META[effectiveState];
   const timestampText = stateTimestamp
     ? `Updated ${new Date(stateTimestamp).toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      })}`
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    })}`
     : null;
-
-  const isEmergencyActive = sosState === "broadcast" || sosState === "acknowledged";
 
   return (
     <View style={styles.container}>
@@ -152,31 +160,70 @@ export const MidnightSOSControl: React.FC<MidnightSOSControlProps> = ({
           styles.stateHeader,
           effectiveState === "broadcast" && styles.stateHeaderEmergency,
           effectiveState === "acknowledged" && styles.stateHeaderAck,
-          effectiveState === "arming" && styles.stateHeaderArming,
+          (effectiveState === "arming" || isBlocked) && styles.stateHeaderArming,
         ]}
         accessibilityLiveRegion="polite"
       >
         <Ionicons
-          name={meta.icon}
+          name={isBlocked ? "person-add-outline" : meta.icon}
           size={18}
           color={
             effectiveState === "broadcast"
               ? Colors.emergency
-              : effectiveState === "arming"
-              ? Colors.warning
-              : Colors.primary
+              : effectiveState === "arming" || isBlocked
+                ? Colors.warning
+                : Colors.primary
           }
         />
         <View style={styles.stateTextWrap}>
-          <Text style={styles.stateTitle}>{meta.title}</Text>
+          <Text style={styles.stateTitle}>
+            {isBlocked ? "Add an emergency contact first" : meta.title}
+          </Text>
           <Text style={styles.stateSub}>
-            {stateDetail || meta.defaultDetail}
-            {timestampText ? ` (${timestampText})` : ""}
+            {isBlocked
+              ? blockedReason
+              : `${stateDetail || meta.defaultDetail}${timestampText ? ` (${timestampText})` : ""}`}
           </Text>
         </View>
       </View>
 
-      {!isEmergencyActive ? (
+      {isBlocked ? (
+        <View style={styles.blockedCard}>
+          <View style={styles.blockedHeader}>
+            <Ionicons name="shield-outline" size={26} color={Colors.warning} />
+            <Text style={styles.blockedTitle}>SOS requires a consented contact</Text>
+          </View>
+          <Text style={styles.blockedBody}>
+            Add at least one consented guardian contact before arming SOS so alerts never fail with zero recipients. Calling 112 below remains available anytime.
+          </Text>
+          {onAddContactPress ? (
+            <TouchableOpacity
+              onPress={onAddContactPress}
+              activeOpacity={0.82}
+              style={styles.addContactBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Add an emergency contact first"
+            >
+              <Ionicons name="person-add-outline" size={20} color={Colors.textOnPrimary} />
+              <Text style={styles.addContactBtnText}>Add emergency contact</Text>
+            </TouchableOpacity>
+          ) : null}
+          {isDemoSession && onUseDemoContactPress ? (
+            <TouchableOpacity
+              onPress={onUseDemoContactPress}
+              activeOpacity={0.82}
+              style={styles.demoContactBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Use fake demo contact 00000-00000 that cannot dial"
+            >
+              <Ionicons name="flask-outline" size={18} color={Colors.warning} />
+              <Text style={styles.demoContactBtnText}>
+                Use demo contact (00000-00000, cannot dial)
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : !isEmergencyActive ? (
         <View style={styles.centerStage}>
           <View style={styles.outerRing}>
             <Animated.View style={buttonAnimatedStyle}>
@@ -401,6 +448,66 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "800",
     fontFamily: FontFamily.heading,
+  },
+  blockedCard: {
+    backgroundColor: Colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    borderRadius: Radii.panel,
+    padding: Spacing.lg,
+    gap: Spacing.md,
+  },
+  blockedHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: Spacing.sm,
+  },
+  blockedTitle: {
+    flex: 1,
+    color: Colors.textPrimary,
+    fontSize: 16,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  blockedBody: {
+    color: Colors.textSecondary,
+    fontSize: 13,
+    lineHeight: 19,
+    fontFamily: FontFamily.body,
+  },
+  addContactBtn: {
+    minHeight: TouchTarget.large,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.primary,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.sm,
+    paddingHorizontal: Spacing.lg,
+  },
+  addContactBtnText: {
+    color: Colors.textOnPrimary,
+    fontSize: 15,
+    fontWeight: "800",
+    fontFamily: FontFamily.heading,
+  },
+  demoContactBtn: {
+    minHeight: TouchTarget.min,
+    borderRadius: Radii.control,
+    backgroundColor: Colors.surface,
+    borderWidth: 1,
+    borderColor: Colors.warningBorder,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.md,
+  },
+  demoContactBtnText: {
+    color: Colors.warning,
+    fontSize: 13,
+    fontWeight: "700",
+    fontFamily: FontFamily.body,
   },
 });
 

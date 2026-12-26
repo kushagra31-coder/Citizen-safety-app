@@ -62,6 +62,7 @@ export default function GuardiansScreen() {
         if (Array.isArray(remoteList) && remoteList.length > 0) {
           const merged = [...localList];
           for (const r of remoteList) {
+            if (r.revoked_at || (r.status && r.status !== "accepted")) continue;
             const rPhone = r.phone || r.phone_number || "";
             const exists = merged.some(
               (c) =>
@@ -363,7 +364,22 @@ export default function GuardiansScreen() {
         </View>
       ) : contacts.length === 0 ? (
         <View style={styles.emptyCard}>
-          <Text style={styles.cardSub}>No emergency contacts saved yet.</Text>
+          <Text style={styles.cardSub}>
+            No emergency contacts saved yet. Add at least one consented contact before arming SOS.
+          </Text>
+          {isDemoSession ? (
+            <TouchableOpacity
+              onPress={() => void emergencyContactsService.loadDemoPlaceholderContact()}
+              style={styles.secondaryBtnFull}
+              accessibilityRole="button"
+              accessibilityLabel="Load fake demo contact 00000-00000 that cannot dial"
+            >
+              <Ionicons name="flask-outline" size={16} color={Colors.warning} />
+              <Text style={styles.secondaryBtnText}>
+                Load demo contact (00000-00000, cannot dial)
+              </Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       ) : (
         contacts.map((g) => {
@@ -431,15 +447,17 @@ export default function GuardiansScreen() {
               </View>
 
               <View style={styles.manageRow}>
-                <TouchableOpacity
-                  onPress={() => openEditModal(g)}
-                  style={styles.textLinkBtn}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Edit ${g.name}`}
-                >
-                  <Ionicons name="create-outline" size={15} color={Colors.textSecondary} />
-                  <Text style={styles.textLinkLabel}>Edit</Text>
-                </TouchableOpacity>
+                {!g.isDemo ? (
+                  <TouchableOpacity
+                    onPress={() => openEditModal(g)}
+                    style={styles.textLinkBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit ${g.name}`}
+                  >
+                    <Ionicons name="create-outline" size={15} color={Colors.textSecondary} />
+                    <Text style={styles.textLinkLabel}>Edit</Text>
+                  </TouchableOpacity>
+                ) : null}
                 <TouchableOpacity
                   onPress={() => handleRemoveContact(g.id, g.name)}
                   style={styles.textLinkBtn}

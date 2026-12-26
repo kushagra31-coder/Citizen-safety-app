@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   InteractionManager,
@@ -10,7 +10,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import * as Location from "expo-location";
 import * as Haptics from "expo-haptics";
 import { Audio } from "expo-av";
@@ -20,6 +20,7 @@ import {
   IncidentResponse,
   createIncidentAPI,
   fetchBackendCapabilitiesAPI,
+  fetchGuardiansAPI,
   fetchIncidentAPI,
   fetchLiveLocationStatusAPI,
   resolveIncidentAPI,
@@ -54,6 +55,7 @@ import {
   callPhoneNumber,
   emergencyContactsService,
   getAlertableRelationContacts,
+  hasConsentedEmergencyContact,
   resolveAndSyncHandoffMode,
   sendSMSToPhones,
   setSosHandoffMode,
@@ -111,6 +113,9 @@ export default function HomeScreen() {
   const [showTierDetails, setShowTierDetails] = useState(false);
 
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
+  const [acceptedCloudGuardiansCount, setAcceptedCloudGuardiansCount] = useState<number>(0);
+  const emergencyContactsRef = useRef<EmergencyContact[]>([]);
+  const acceptedCloudGuardiansCountRef = useRef<number>(0);
   const [safetyZones, setSafetyZones] = useState<SafetyHazardReport[]>([]);
   const [locationTrail, setLocationTrail] = useState<TrailPoint[]>([]);
   const [outboxItems, setOutboxItems] = useState<OutboxItem[]>([]);
@@ -149,6 +154,39 @@ export default function HomeScreen() {
   useEffect(() => {
     activeIncidentRef.current = activeIncident;
   }, [activeIncident]);
+
+  useEffect(() => {
+    emergencyContactsRef.current = emergencyContacts;
+  }, [emergencyContacts]);
+
+  useEffect(() => {
+    acceptedCloudGuardiansCountRef.current = acceptedCloudGuardiansCount;
+  }, [acceptedCloudGuardiansCount]);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      const token = sessionRef.current?.access_token;
+      if (!token || token === "mock-demo-access-token" || diagRef.current.simulatedOffline) {
+        setAcceptedCloudGuardiansCount(0);
+        acceptedCloudGuardiansCountRef.current = 0;
+        return () => {
+          active = false;
+        };
+      }
+      void fetchGuardiansAPI().then((rows) => {
+        if (!active) return;
+        const count = Array.isArray(rows)
+          ? rows.filter((r: any) => !r?.revoked_at && (!r?.status || r.status === "accepted")).length
+          : 0;
+        setAcceptedCloudGuardiansCount(count);
+        acceptedCloudGuardiansCountRef.current = count;
+      });
+      return () => {
+        active = false;
+      };
+    }, [session?.access_token, isDemoSession, simulatedOffline])
+  );
 
   useEffect(() => {
     const unsubDiag = sosDiagnostics.subscribe((next) => {
@@ -475,6 +513,26 @@ export default function HomeScreen() {
   };
 
   const startCountdown = (triggerType: "manual" | "shake" | "voice" = "manual") => {
+    if (
+      !hasConsentedEmergencyContact(
+        emergencyContactsRef.current,
+        acceptedCloudGuardiansCountRef.current
+      )
+    ) {
+      setLastSosDispatchMessage(
+        "Add an emergency contact first before arming SOS (Call 112 opens dialer anytime)."
+      );
+      Alert.alert(
+        "Add an emergency contact first",
+        "SOS requires at least one consented guardian contact. Call 112 remains available anytime.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Add contact", onPress: () => router.push("/guardians" as any) },
+        ]
+      );
+      return;
+    }
+
     setCountdownSeconds(3);
     setShowCountdown(true);
     if (countdownTimerRef.current) clearInterval(countdownTimerRef.current);
@@ -499,6 +557,21 @@ export default function HomeScreen() {
 
   const fireSOSAlert = async (triggerType: "manual" | "shake" | "voice" = "manual") => {
     if (isSosFiringRef.current) return;
+
+    const currentContacts = await emergencyContactsService.getContacts();
+    if (!hasConsentedEmergencyContact(currentContacts, acceptedCloudGuardiansCountRef.current)) {
+      setLastSosDispatchMessage("Add an emergency contact first before sending SOS.");
+      Alert.alert(
+        "Add an emergency contact first",
+        "SOS alerts require at least one consented guardian contact.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Add contact", onPress: () => router.push("/guardians" as any) },
+        ]
+      );
+      return;
+    }
+
     isSosFiringRef.current = true;
     setLastSosDispatchMessage(null);
 
@@ -615,6 +688,12 @@ export default function HomeScreen() {
   };
 
   const alertableContacts = getAlertableRelationContacts(emergencyContacts);
+  const hasConsentedContact = hasConsentedEmergencyContact(
+    emergencyContacts,
+    acceptedCloudGuardiansCount
+  );
+  const consentedGuardianCount =
+    alertableContacts.length > 0 ? alertableContacts.length : acceptedCloudGuardiansCount;
   const primaryContact = alertableContacts[0];
   const smsIsSilentReady = diag.nativeModuleAvailable && diag.sendSmsGranted;
   const callIsDirectReady = diag.nativeModuleAvailable && diag.callPhoneGranted;
@@ -630,7 +709,7 @@ export default function HomeScreen() {
     notificationsEnabled: diag.notificationsEnabled,
     isSideloaded: diag.isSideloaded,
     androidApiLevel: diag.androidApiLevel,
-    hasContacts: alertableContacts.length > 0,
+    hasContacts: hasConsentedContact,
   });
 
   const handleOpenHandsFreeSetup = (initialTab: "setup" | "install_safety" = "setup") => {
@@ -704,8 +783,12 @@ export default function HomeScreen() {
         />
         <StatusChip
           icon="people-outline"
-          label={`${alertableContacts.length} guardian${alertableContacts.length === 1 ? "" : "s"}`}
-          tone={alertableContacts.length > 0 ? "ok" : "warn"}
+          label={
+            alertableContacts.length === 0 && acceptedCloudGuardiansCount > 0
+              ? `${acceptedCloudGuardiansCount} linked guardian${acceptedCloudGuardiansCount === 1 ? "" : "s"}`
+              : `${consentedGuardianCount} guardian${consentedGuardianCount === 1 ? "" : "s"}`
+          }
+          tone={hasConsentedContact ? "ok" : "warn"}
         />
         <StatusChip
           icon={smsIsSilentReady ? "flash-outline" : "chatbubble-ellipses-outline"}
@@ -828,6 +911,16 @@ export default function HomeScreen() {
         sosState={sosState}
         stateTimestamp={activeIncident?.started_at}
         stateDetail={lastSosDispatchMessage || undefined}
+        blockedReason={
+          !hasConsentedContact && sosState === "idle"
+            ? "Add at least one consented emergency contact before arming SOS (Call 112 below always works)."
+            : undefined
+        }
+        onAddContactPress={() => router.push("/guardians" as any)}
+        isDemoSession={isDemoSession}
+        onUseDemoContactPress={() => {
+          void emergencyContactsService.loadDemoPlaceholderContact();
+        }}
         onArmCountdown={(src) => startCountdown(src)}
         onResolve={() => void handleResolveIncident()}
       />
@@ -852,6 +945,10 @@ export default function HomeScreen() {
           <View style={styles.activeActionsRow}>
             <TouchableOpacity
               onPress={async () => {
+                if (alertableContacts.length === 0) {
+                  Alert.alert("No guardian phone", "Add a contact phone number in the Guardians tab.");
+                  return;
+                }
                 const msg = buildSOSBroadcastMessage({
                   latitude: location?.latitude,
                   longitude: location?.longitude,
