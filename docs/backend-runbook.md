@@ -32,17 +32,15 @@ Liveness: `GET http://localhost:8000/api/v1/health/live` checks only the process
 
 Review `supabase/migrations/` before applying. For a linked project, apply with `supabase db push`; for the local stack, start Supabase and use `supabase migration up`. Do not reset a database with existing data. The migrations add the atomic guardian/journey functions and RLS rules; the backend requires them before those endpoints are usable.
 
-Migration `20261006000003_harden_rpc_grants_and_enable_jobs.sql` enables the available `pg_cron` extension and installs three database jobs:
+Migration `20261006000003_harden_rpc_grants_and_enable_jobs.sql` enabled `pg_cron`, and migration `20261226000001_disable_mock_alert_cron.sql` unschedules the legacy mock alert job (`sheild-mock-alerts`) and disables `process_mock_alert_deliveries` by default in production. Only two database jobs remain active in production:
 
 - `sheild-missed-journeys` runs every minute and marks ETA+grace expirations missed while queuing one job per currently accepted, selected guardian.
-- `sheild-mock-alerts` runs every minute and accepts due mock incident/journey deliveries.
 - `sheild-location-retention` runs every 15 minutes and deletes coordinates whose 48-hour retention has elapsed.
 
 If the project does not permit enabling `pg_cron` from migrations, enable it in Supabase Dashboard under Database > Extensions and schedule these idempotent functions once in the SQL editor:
 
 ```sql
 select cron.schedule('sheild-missed-journeys', '* * * * *', 'select public.process_missed_journeys()');
-select cron.schedule('sheild-mock-alerts', '* * * * *', 'select public.process_mock_alert_deliveries(100)');
 select cron.schedule('sheild-location-retention', '*/15 * * * *', 'select public.delete_expired_incident_locations()');
 ```
 

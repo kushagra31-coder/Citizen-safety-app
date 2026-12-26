@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import yaml
@@ -31,8 +32,6 @@ def test_security_migration_keeps_new_relations_rls_protected():
     assert 'DROP POLICY IF EXISTS "Users can manage their own journeys"' in sql
     assert "public.submit_incident_location" in sql
     assert "public.process_missed_journeys" in sql
-    assert "public.submit_incident_location" in sql
-    assert "public.process_missed_journeys" in sql
 
 
 def test_rpc_ambiguity_fix_uses_explicit_constraint_and_aliases():
@@ -49,3 +48,53 @@ def test_rpc_grants_exclude_anonymous_and_install_database_jobs():
     assert "FROM PUBLIC, anon" in sql
     assert "CREATE EXTENSION IF NOT EXISTS pg_cron" in sql
     assert "sheild-missed-journeys" in sql
+
+
+def test_no_cron_job_references_mock_alert_processor_after_migrations():
+    migrations_dir = ROOT / "supabase/migrations"
+    migration_files = sorted(migrations_dir.glob("*.sql"))
+    assert migration_files, "Expected SQL migrations in supabase/migrations"
+
+    schedule_re = re.compile(
+        r"cron\.schedule\(\s*'([^']+)'\s*,\s*'[^']+'\s*,\s*'([^']+)'\s*\)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    unschedule_name_re = re.compile(r"jobname\s*=\s*'([^']+)'", re.IGNORECASE)
+    unschedule_cmd_re = re.compile(r"command\s+ILIKE\s+'%([^%]+)%'", re.IGNORECASE)
+
+    active_cron_jobs: dict[str, str] = {}
+    for mig in migration_files:
+        sql = mig.read_text(encoding="utf-8")
+        for jobname, command in schedule_re.findall(sql):
+            active_cron_jobs[jobname] = command
+        if "cron.unschedule" in sql:
+            for name in unschedule_name_re.findall(sql):
+                active_cron_jobs.pop(name, None)
+            for pattern in unschedule_cmd_re.findall(sql):
+                active_cron_jobs = {
+                    k: v
+                    for k, v in active_cron_jobs.items()
+                    if pattern.lower() not in v.lower()
+                }
+
+    # Neither job name nor command may reference the mock alert processor.
+    assert "sheild-mock-alerts" not in active_cron_jobs
+    for jobname, command in active_cron_jobs.items():
+        assert "process_mock_alert_deliveries" not in jobname.lower()
+        assert "process_mock_alert_deliveries" not in command.lower()
+
+    # Real delivery/retention jobs must remain scheduled and untouched.
+    assert active_cron_jobs.get("sheild-location-retention") == "SELECT public.delete_expired_incident_locations()"
+    assert active_cron_jobs.get("sheild-missed-journeys") == "SELECT public.process_missed_journeys()"
+
+    # Verify the disabling migration gates the function off by default and revokes execution.
+    h1_sql = (migrations_dir / "20261226000001_disable_mock_alert_cron.sql").read_text(encoding="utf-8")
+    assert "cron.schedule" not in h1_sql.lower()
+    assert "cron.unschedule" in h1_sql.lower()
+    assert "app.allow_mock_alert_deliveries" in h1_sql
+    assert "app.environment" in h1_sql
+    assert "MOCK_ALERT_PROCESSOR_DISABLED" in h1_sql
+    assert "REVOKE ALL ON FUNCTION public.process_mock_alert_deliveries(INTEGER) FROM PUBLIC, anon, authenticated, service_role;" in h1_sql
+    assert "delete_expired_incident_locations" not in h1_sql
+    assert "process_missed_journeys" not in h1_sql
+

@@ -14,6 +14,7 @@ Apply all SQL migrations in `supabase/migrations/` in exact timestamp order usin
 8. `20261216000001_devices_and_fcm_push.sql` — `public.devices` push token table + RLS + `register_device_token`, `revoke_device_token`, `get_guardian_push_tokens`, `revoke_stale_push_token` RPCs
 9. `20261216000002_profile_signup_sync.sql` — `on_auth_user_created` trigger syncing `auth.users` → `public.profiles` + `upsert_my_profile` RPC
 10. `20261216000003_safety_zones_postgis.sql` — PostGIS `safety_zones` + `safety_zone_verifications` + GiST index + `get_nearby_safety_zones` & `verify_safety_zone` RPCs
+11. `20261226000001_disable_mock_alert_cron.sql` — Unschedules `sheild-mock-alerts` `pg_cron` job and gates `process_mock_alert_deliveries` off by default in production
 
 ## 2. Environment Files
 
