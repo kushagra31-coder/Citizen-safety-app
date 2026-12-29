@@ -24,6 +24,8 @@ Citizen Safety is usable immediately after install with **zero sensitive Android
 - See [docs/PLAY_STORE_RELEASE.md](./docs/PLAY_STORE_RELEASE.md) for Play Console setup, target API 36 planning, and permission declaration trade-offs.
 
 ### Option 2: Sideloading the Demo APK (GitHub Releases Only)
+- **Permanent APK download (always the newest preview build):** https://github.com/kushagra31-coder/Citizen-safety-app/releases/latest/download/citizen-safety-preview.apk
+- **Permanent SHA-256 checksum:** https://github.com/kushagra31-coder/Citizen-safety-app/releases/latest/download/citizen-safety-preview.apk.sha256
 1. Download the APK **only** from the official **GitHub Releases** page of `kushagra31-coder/Citizen-safety-app` (or the verified EAS build page shared by the maintainers) and verify the published **SHA-256** checksum before installing.
 2. **Play Protect warning:** Sideloaded builds that declare `SEND_SMS` may trigger a Google Play Protect prompt during install. Verify the APK source & SHA-256 first, and **always turn Google Play Protect back ON immediately after installing** — never leave Play Protect turned off permanently.
 3. **Allow Restricted Settings (only needed for optional Tier 3 Hands-Free SMS/Calling on Android 13+):**
