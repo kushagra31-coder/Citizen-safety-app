@@ -12,6 +12,7 @@ export interface OptimisticResolveCallbacks {
   stopSirenImmediate: () => void;
   resolveBackend: (incidentId: string) => Promise<boolean>;
   discardLocalDraft: (clientEventId: string) => Promise<void>;
+  enqueueResolveRetry?: (incidentId: string, clientEventId?: string) => Promise<void>;
   onBackgroundComplete: (result: { backendSynced: boolean; note: string | null }) => void;
   scheduleAfterInteractions?: (fn: () => void) => void;
 }
@@ -67,6 +68,9 @@ export function executeOptimisticIncidentResolve(
           }
 
           const ok = await callbacks.resolveBackend(target.id);
+          if (!ok && callbacks.enqueueResolveRetry) {
+            await callbacks.enqueueResolveRetry(target.id, target.clientEventId).catch(() => {});
+          }
           const result = ok
             ? {
                 backendSynced: true,
@@ -74,14 +78,21 @@ export function executeOptimisticIncidentResolve(
               }
             : {
                 backendSynced: false,
-                note: "Marked safe on this device — server resolve could not be confirmed (check Incident Log).",
+                note: callbacks.enqueueResolveRetry
+                  ? "Marked safe on this device — server resolve queued for retry."
+                  : "Marked safe on this device — server resolve could not be confirmed (check Incident Log).",
               };
           callbacks.onBackgroundComplete(result);
           resolve(result);
         } catch {
+          if (target.status !== "draft_local" && !target.isDemoSession && callbacks.enqueueResolveRetry) {
+            await callbacks.enqueueResolveRetry(target.id, target.clientEventId).catch(() => {});
+          }
           const result = {
             backendSynced: false,
-            note: "Marked safe on this device — background sync failed (check Incident Log).",
+            note: callbacks.enqueueResolveRetry && target.status !== "draft_local" && !target.isDemoSession
+              ? "Marked safe on this device — server resolve queued for retry."
+              : "Marked safe on this device — background sync failed (check Incident Log).",
           };
           callbacks.onBackgroundComplete(result);
           resolve(result);

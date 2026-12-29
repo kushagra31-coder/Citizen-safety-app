@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
+  AppState,
   InteractionManager,
   Modal,
   ScrollView,
@@ -18,6 +19,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { APP_RUNTIME_VERSION, APP_VERSION } from "../../src/config/app-config";
 import {
   IncidentResponse,
+  SOS_CREATE_TIMEOUT_MS,
   createIncidentAPI,
   fetchBackendCapabilitiesAPI,
   fetchGuardiansAPI,
@@ -359,28 +361,80 @@ export default function HomeScreen() {
     };
   }, [gpsAllowed]);
 
-  // Auto-drain outbox when simulatedOffline flips off
-  useEffect(() => {
-    if (simulatedOffline) return;
-    const drain = async () => {
-      const { synced } = await offlineOutbox.sync();
-      if (synced && synced.length > 0) {
-        const latest = synced[0];
-        if (!resolvedIdsRef.current.has(latest.id) && !resolvedIdsRef.current.has(latest.client_event_id)) {
-          setActiveIncident(latest);
+  const drainOutboxAndPendingFixes = useCallback(async () => {
+    if (diagRef.current.simulatedOffline || isDemoSession) return;
+    const { synced, resolvedIds } = await offlineOutbox.sync();
+    if (synced && synced.length > 0) {
+      for (const item of synced) {
+        if (
+          resolvedIdsRef.current.has(item.id) ||
+          resolvedIdsRef.current.has(item.client_event_id)
+        ) {
+          const ok = await resolveIncidentAPI(item.id);
+          if (!ok) {
+            await offlineOutbox.enqueueResolve(item.id, item.client_event_id);
+          }
         }
       }
-      const pendingFix = await liveLocationController.loadPendingFix();
-      if (pendingFix) {
-        const flushed = await liveLocationController.flushPendingFix(
-          () => diagRef.current.simulatedOffline
-        );
-        setHasPendingLiveFix(!flushed);
-        if (flushed) setLastLiveSyncedAt(new Date().toISOString());
+      const stillActive = synced.find(
+        (item) =>
+          !resolvedIdsRef.current.has(item.id) &&
+          !resolvedIdsRef.current.has(item.client_event_id)
+      );
+      if (
+        stillActive &&
+        (!activeIncidentRef.current ||
+          activeIncidentRef.current.client_event_id === stillActive.client_event_id)
+      ) {
+        activeIncidentRef.current = stillActive;
+        setActiveIncident(stillActive);
       }
-    };
-    void drain();
-  }, [simulatedOffline]);
+    }
+    if (resolvedIds.length > 0 && !activeIncidentRef.current) {
+      setLastSosDispatchMessage("Marked safe — queued server resolve synced.");
+    }
+    const pendingFix = await liveLocationController.loadPendingFix();
+    if (pendingFix) {
+      const flushed = await liveLocationController.flushPendingFix(
+        () => diagRef.current.simulatedOffline
+      );
+      setHasPendingLiveFix(!flushed);
+      if (flushed) setLastLiveSyncedAt(new Date().toISOString());
+    }
+  }, [isDemoSession]);
+
+  // Auto-drain outbox when simulatedOffline flips off, app returns to foreground, or retry backoff matures
+  useEffect(() => {
+    if (simulatedOffline) return;
+    void drainOutboxAndPendingFixes();
+  }, [simulatedOffline, drainOutboxAndPendingFixes]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void drainOutboxAndPendingFixes();
+      }
+    });
+    return () => sub.remove();
+  }, [drainOutboxAndPendingFixes]);
+
+  useEffect(() => {
+    if (simulatedOffline || isDemoSession || outboxItems.length === 0) return;
+    const now = Date.now();
+    let nextDelay = 15000;
+    for (const item of outboxItems) {
+      if (item.next_retry_at) {
+        const ts = Date.parse(item.next_retry_at);
+        if (Number.isFinite(ts)) {
+          nextDelay = Math.min(nextDelay, Math.max(2000, ts - now));
+        }
+      }
+    }
+    const timer = setTimeout(() => {
+      void drainOutboxAndPendingFixes();
+    }, nextDelay);
+    return () => clearTimeout(timer);
+  }, [outboxItems, simulatedOffline, isDemoSession, drainOutboxAndPendingFixes]);
 
   const syncLiveLocationFix = async (coords: {
     latitude: number;
@@ -449,8 +503,23 @@ export default function HomeScreen() {
       if (resolvedIdsRef.current.has(targetId) || activeIncidentRef.current?.id !== targetId) return;
       if (activeIncident.status === "draft_local") {
         const { synced } = await offlineOutbox.sync();
-        if (synced.length > 0 && !resolvedIdsRef.current.has(synced[0].client_event_id)) {
-          setActiveIncident(synced[0]);
+        if (synced.length > 0) {
+          const item = synced[0];
+          if (
+            resolvedIdsRef.current.has(item.id) ||
+            resolvedIdsRef.current.has(item.client_event_id)
+          ) {
+            const ok = await resolveIncidentAPI(item.id);
+            if (!ok) {
+              await offlineOutbox.enqueueResolve(item.id, item.client_event_id);
+            }
+          } else if (
+            !activeIncidentRef.current ||
+            activeIncidentRef.current.client_event_id === item.client_event_id
+          ) {
+            activeIncidentRef.current = item;
+            setActiveIncident(item);
+          }
         }
         return;
       }
@@ -558,94 +627,149 @@ export default function HomeScreen() {
   const fireSOSAlert = async (triggerType: "manual" | "shake" | "voice" = "manual") => {
     if (isSosFiringRef.current) return;
 
-    const currentContacts = await emergencyContactsService.getContacts();
-    if (!hasConsentedEmergencyContact(currentContacts, acceptedCloudGuardiansCountRef.current)) {
-      setLastSosDispatchMessage("Add an emergency contact first before sending SOS.");
-      Alert.alert(
-        "Add an emergency contact first",
-        "SOS alerts require at least one consented guardian contact.",
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "Add contact", onPress: () => router.push("/guardians" as any) },
-        ]
-      );
-      return;
+    const hasSyncConsent = hasConsentedEmergencyContact(
+      emergencyContactsRef.current,
+      acceptedCloudGuardiansCountRef.current
+    );
+    if (!hasSyncConsent) {
+      const currentContacts = await emergencyContactsService.getContacts();
+      if (!hasConsentedEmergencyContact(currentContacts, acceptedCloudGuardiansCountRef.current)) {
+        setLastSosDispatchMessage("Add an emergency contact first before sending SOS.");
+        Alert.alert(
+          "Add an emergency contact first",
+          "SOS alerts require at least one consented guardian contact.",
+          [
+            { text: "Cancel", style: "cancel" },
+            { text: "Add contact", onPress: () => router.push("/guardians" as any) },
+          ]
+        );
+        return;
+      }
     }
 
     isSosFiringRef.current = true;
     setLastSosDispatchMessage(null);
 
-    try {
-      const clientEventId = generateSecureUUID();
-      if (!sirenDesiredRef.current) void toggleSiren();
+    const clientEventId = generateSecureUUID();
+    const occurredAt = new Date().toISOString();
+    if (!sirenDesiredRef.current) void toggleSiren();
 
-      const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
-        triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
+    const backendTrigger: "manual" | "shake" | "voice_keyword" | "missed_check_in" | "other" =
+      triggerType === "voice" ? "voice_keyword" : triggerType === "shake" ? "shake" : "manual";
 
-      const payload = {
-        client_event_id: clientEventId,
-        trigger: backendTrigger,
-        occurred_at: new Date().toISOString(),
-        location:
-          !diagRef.current.simulatedGpsOff && location
-            ? {
-                latitude: location.latitude,
-                longitude: location.longitude,
-                accuracy_m: location.accuracy || 10,
-                captured_at: new Date().toISOString(),
-              }
-            : undefined,
-        share_location: true,
-      };
+    const payload = {
+      client_event_id: clientEventId,
+      trigger: backendTrigger,
+      occurred_at: occurredAt,
+      location:
+        !diagRef.current.simulatedGpsOff && location
+          ? {
+              latitude: location.latitude,
+              longitude: location.longitude,
+              accuracy_m: location.accuracy || 10,
+              captured_at: occurredAt,
+            }
+          : undefined,
+      share_location: true,
+    };
 
-      let savedIncident: IncidentResponse | null = null;
-      if (!diagRef.current.simulatedOffline && !isDemoSession) {
-        savedIncident = await createIncidentAPI(payload);
+    // 1. Immediately (synchronously) display optimistic local SOS state
+    const localIncident: IncidentResponse = {
+      id: clientEventId,
+      owner_id: userRef.current?.id || "local",
+      client_event_id: clientEventId,
+      trigger: backendTrigger,
+      status: "draft_local",
+      alert_status: "queued",
+      started_at: occurredAt,
+    };
+    activeIncidentRef.current = localIncident;
+    setActiveIncident(localIncident);
+
+    let localSummary: string | null = null;
+    let serverSmsNote: string | null = null;
+    const syncDispatchMessage = () => {
+      if (resolvedIdsRef.current.has(clientEventId)) return;
+      const merged = [serverSmsNote, localSummary].filter(Boolean).join(" ");
+      if (merged) setLastSosDispatchMessage(merged);
+    };
+
+    // 2. Start local relation alerts (SMS/call) immediately, in parallel with backend create
+    const localAlertPromise = triggerAutomaticRelationAlerts({
+      latitude: !diagRef.current.simulatedGpsOff ? location?.latitude : undefined,
+      longitude: !diagRef.current.simulatedGpsOff ? location?.longitude : undefined,
+      incidentId: clientEventId,
+      senderName: userDisplayName,
+      locationTrail,
+      handoffMode: sosHandoffModeRef.current,
+    })
+      .then((outcome) => {
+        localSummary = outcome.summary;
+        syncDispatchMessage();
+      })
+      .catch((err: any) => {
+        localSummary = `Alert recorded locally. Dispatch error: ${err?.message || "unknown"}`;
+        syncDispatchMessage();
+      });
+
+    // 3. Create incident on backend in parallel (8000ms SOS-path timeout)
+    const backendCreatePromise = (async () => {
+      const savedIncident =
+        !diagRef.current.simulatedOffline && !isDemoSession
+          ? await createIncidentAPI(payload, SOS_CREATE_TIMEOUT_MS)
+          : null;
+
+      // 4. Guard: if user marked safe before create returned, resolve the server incident immediately
+      if (resolvedIdsRef.current.has(clientEventId)) {
+        if (savedIncident && !isDemoSession) {
+          const ok = await resolveIncidentAPI(savedIncident.id);
+          if (ok) {
+            setLastSosDispatchMessage("Marked safe — incident resolved on server.");
+          } else {
+            await offlineOutbox.enqueueResolve(savedIncident.id, clientEventId);
+            setLastSosDispatchMessage(
+              "Marked safe on this device — server resolve queued for retry."
+            );
+          }
+        }
+        return;
       }
 
       if (savedIncident) {
-        setActiveIncident(savedIncident);
-        activeIncidentRef.current = savedIncident;
+        if (
+          activeIncidentRef.current?.client_event_id === clientEventId ||
+          activeIncidentRef.current?.id === clientEventId
+        ) {
+          activeIncidentRef.current = savedIncident;
+          setActiveIncident(savedIncident);
+        }
+        void offlineOutbox.discard(clientEventId);
+
+        if (savedIncident.server_sms && savedIncident.server_sms.sent > 0) {
+          serverSmsNote =
+            savedIncident.server_sms.mode === "live"
+              ? `Server SMS sent to ${savedIncident.server_sms.sent} guardian(s).`
+              : `Server SMS mock (${savedIncident.server_sms.provider}) simulated ${savedIncident.server_sms.sent} alert(s).`;
+          syncDispatchMessage();
+        }
       } else {
         await offlineOutbox.enqueue(payload);
-        const localIncident: IncidentResponse = {
-          id: clientEventId,
-          owner_id: userRef.current?.id || "local",
-          client_event_id: clientEventId,
-          trigger: backendTrigger,
-          status: "draft_local",
-          alert_status: "queued",
-          started_at: payload.occurred_at,
-        };
-        setActiveIncident(localIncident);
-        activeIncidentRef.current = localIncident;
       }
+    })().catch((err: any) => {
+      if (!resolvedIdsRef.current.has(clientEventId)) {
+        void offlineOutbox.enqueue(payload);
+        setLastSosDispatchMessage(
+          `Alert recorded locally. Dispatch error: ${err?.message || "unknown"}`
+        );
+      }
+    });
 
-      // Truthful relation dispatch (records exact reason/result in diagnostics + UI)
-      const outcome = await triggerAutomaticRelationAlerts({
-        latitude: !diagRef.current.simulatedGpsOff ? location?.latitude : undefined,
-        longitude: !diagRef.current.simulatedGpsOff ? location?.longitude : undefined,
-        incidentId: savedIncident?.id || clientEventId,
-        senderName: userDisplayName,
-        locationTrail,
-        handoffMode: sosHandoffModeRef.current,
-      });
-      const serverSmsNote =
-        savedIncident?.server_sms && savedIncident.server_sms.sent > 0
-          ? savedIncident.server_sms.mode === "live"
-            ? `Server SMS sent to ${savedIncident.server_sms.sent} guardian(s).`
-            : `Server SMS mock (${savedIncident.server_sms.provider}) simulated ${savedIncident.server_sms.sent} alert(s).`
-          : null;
-      setLastSosDispatchMessage(
-        [serverSmsNote, outcome.summary].filter(Boolean).join(" ")
-      );
-    } catch (err: any) {
-      setLastSosDispatchMessage(`Alert recorded locally. Dispatch error: ${err?.message || "unknown"}`);
-    } finally {
+    void localAlertPromise.finally(() => {
       setTimeout(() => {
         isSosFiringRef.current = false;
       }, 1200);
-    }
+    });
+    void backendCreatePromise;
   };
 
   startCountdownRef.current = startCountdown;
@@ -655,6 +779,7 @@ export default function HomeScreen() {
     const target = activeIncidentRef.current || activeIncident;
     if (!target) return;
 
+    isSosFiringRef.current = false;
     resolvedIdsRef.current.add(target.id);
     if (target.client_event_id) resolvedIdsRef.current.add(target.client_event_id);
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -675,6 +800,8 @@ export default function HomeScreen() {
         },
         resolveBackend: (id) => resolveIncidentAPI(id),
         discardLocalDraft: (ceid) => offlineOutbox.discard(ceid),
+        enqueueResolveRetry: (id, ceid) =>
+          offlineOutbox.enqueueResolve(id, ceid).then(() => undefined),
         onBackgroundComplete: ({ note }) => {
           if (note) setLastSosDispatchMessage(note);
         },
@@ -727,8 +854,8 @@ export default function HomeScreen() {
     : "idle";
 
   const activeOutboxItem = activeIncident
-    ? outboxItems.find((o) => o.id === activeIncident.client_event_id)
-    : outboxItems[0];
+    ? outboxItems.find((o) => o.id === activeIncident.client_event_id && o.kind !== "resolve_incident")
+    : outboxItems.find((o) => o.kind !== "resolve_incident");
 
   return (
     <ScrollView

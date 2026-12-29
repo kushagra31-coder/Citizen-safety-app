@@ -1,12 +1,21 @@
 import { Platform } from "react-native";
 import * as FileSystem from "expo-file-system";
-import { createIncidentAPI, CreateIncidentPayload, IncidentResponse } from "./api";
+import {
+  createIncidentAPI,
+  CreateIncidentPayload,
+  IncidentResponse,
+  resolveIncidentAPI,
+} from "./api";
 
 export type OutboxStatus = "NOT_SENT" | "PENDING" | "SENT_ACCEPTED" | "FAILED";
+export type OutboxItemKind = "create_incident" | "resolve_incident";
 
 export interface OutboxItem {
   id: string;
-  payload: CreateIncidentPayload;
+  kind?: OutboxItemKind;
+  payload?: CreateIncidentPayload;
+  resolve_incident_id?: string;
+  client_event_id?: string;
   queued_at: string;
   retry_count: number;
   status: OutboxStatus;
@@ -81,6 +90,7 @@ class OfflineOutbox {
   private queue: OutboxItem[] = [];
   private isLoaded: boolean = false;
   private isSyncing: boolean = false;
+  private discardedIds: Set<string> = new Set();
   private listeners: Set<OutboxListener> = new Set();
 
   constructor() {
@@ -116,9 +126,39 @@ class OfflineOutbox {
       return existing;
     }
 
+    this.discardedIds.delete(payload.client_event_id);
+
     const item: OutboxItem = {
       id: payload.client_event_id,
+      kind: "create_incident",
       payload,
+      client_event_id: payload.client_event_id,
+      queued_at: new Date().toISOString(),
+      retry_count: 0,
+      status: "NOT_SENT",
+      next_retry_at: new Date().toISOString(),
+    };
+
+    this.queue.push(item);
+    await writeStorage(this.queue);
+    this.notify();
+    return item;
+  }
+
+  public async enqueueResolve(incidentId: string, clientEventId?: string): Promise<OutboxItem> {
+    await this.init();
+
+    const resolveKey = `resolve:${incidentId}`;
+    const existing = this.queue.find((i) => i.id === resolveKey);
+    if (existing) {
+      return existing;
+    }
+
+    const item: OutboxItem = {
+      id: resolveKey,
+      kind: "resolve_incident",
+      resolve_incident_id: incidentId,
+      client_event_id: clientEventId,
       queued_at: new Date().toISOString(),
       retry_count: 0,
       status: "NOT_SENT",
@@ -149,7 +189,12 @@ class OfflineOutbox {
 
   public async discard(clientEventId: string): Promise<void> {
     await this.init();
-    const next = this.queue.filter((i) => i.id !== clientEventId);
+    if (this.isSyncing) {
+      this.discardedIds.add(clientEventId);
+    }
+    const next = this.queue.filter(
+      (i) => !(i.id === clientEventId && i.kind !== "resolve_incident")
+    );
     if (next.length !== this.queue.length) {
       this.queue = next;
       await writeStorage(this.queue);
@@ -157,15 +202,25 @@ class OfflineOutbox {
     }
   }
 
-  public async sync(): Promise<{ synced: IncidentResponse[]; failedCount: number }> {
+  public async sync(): Promise<{
+    synced: IncidentResponse[];
+    resolvedIds: string[];
+    failedCount: number;
+  }> {
     await this.init();
 
     if (this.isSyncing) {
-      return { synced: [], failedCount: this.queue.filter(i => i.status !== "SENT_ACCEPTED").length };
+      return {
+        synced: [],
+        resolvedIds: [],
+        failedCount: this.queue.filter((i) => i.status !== "SENT_ACCEPTED").length,
+      };
     }
 
     this.isSyncing = true;
     const synced: IncidentResponse[] = [];
+    const resolvedIds: string[] = [];
+    const deferredResolves: Array<{ incidentId: string; clientEventId?: string }> = [];
 
     for (const item of this.queue) {
       if (item.status === "SENT_ACCEPTED") {
@@ -178,12 +233,49 @@ class OfflineOutbox {
       await writeStorage(this.queue);
 
       try {
+        if (item.kind === "resolve_incident" && item.resolve_incident_id) {
+          const ok = await resolveIncidentAPI(item.resolve_incident_id);
+          if (ok) {
+            item.status = "SENT_ACCEPTED";
+            item.next_retry_at = undefined;
+            item.last_error = undefined;
+            resolvedIds.push(item.resolve_incident_id);
+          } else {
+            const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(item.retry_count, 4)));
+            item.status = "FAILED";
+            item.last_error = "Server unavailable or resolve failed";
+            item.next_retry_at = new Date(Date.now() + delayMs).toISOString();
+          }
+          continue;
+        }
+
+        if (!item.payload) {
+          item.status = "SENT_ACCEPTED";
+          continue;
+        }
+
         const res = await createIncidentAPI(item.payload);
         if (res) {
+          if (this.discardedIds.has(item.id)) {
+            this.discardedIds.delete(item.id);
+            const resolvedOk = await resolveIncidentAPI(res.id);
+            item.status = "SENT_ACCEPTED";
+            item.next_retry_at = undefined;
+            item.last_error = undefined;
+            if (resolvedOk) {
+              resolvedIds.push(res.id);
+            } else {
+              deferredResolves.push({ incidentId: res.id, clientEventId: item.id });
+            }
+          } else {
+            item.status = "SENT_ACCEPTED";
+            item.next_retry_at = undefined;
+            item.last_error = undefined;
+            synced.push(res);
+          }
+        } else if (this.discardedIds.has(item.id)) {
+          this.discardedIds.delete(item.id);
           item.status = "SENT_ACCEPTED";
-          item.next_retry_at = undefined;
-          item.last_error = undefined;
-          synced.push(res);
         } else {
           const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(item.retry_count, 4)));
           item.status = "FAILED";
@@ -191,20 +283,40 @@ class OfflineOutbox {
           item.next_retry_at = new Date(Date.now() + delayMs).toISOString();
         }
       } catch (err: any) {
-        const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(item.retry_count, 4)));
-        item.status = "FAILED";
-        item.last_error = err?.message || "Network execution exception";
-        item.next_retry_at = new Date(Date.now() + delayMs).toISOString();
+        if (this.discardedIds.has(item.id)) {
+          this.discardedIds.delete(item.id);
+          item.status = "SENT_ACCEPTED";
+        } else {
+          const delayMs = Math.min(30000, 2000 * Math.pow(2, Math.min(item.retry_count, 4)));
+          item.status = "FAILED";
+          item.last_error = err?.message || "Network execution exception";
+          item.next_retry_at = new Date(Date.now() + delayMs).toISOString();
+        }
       }
     }
 
     // Prune successfully sent items from persistent queue to keep it clean
-    this.queue = this.queue.filter(i => i.status !== "SENT_ACCEPTED");
+    this.queue = this.queue.filter((i) => i.status !== "SENT_ACCEPTED");
+    for (const pendingResolve of deferredResolves) {
+      const resolveKey = `resolve:${pendingResolve.incidentId}`;
+      if (!this.queue.some((i) => i.id === resolveKey)) {
+        this.queue.push({
+          id: resolveKey,
+          kind: "resolve_incident",
+          resolve_incident_id: pendingResolve.incidentId,
+          client_event_id: pendingResolve.clientEventId,
+          queued_at: new Date().toISOString(),
+          retry_count: 0,
+          status: "NOT_SENT",
+          next_retry_at: new Date().toISOString(),
+        });
+      }
+    }
     await writeStorage(this.queue);
     this.isSyncing = false;
     this.notify();
 
-    return { synced, failedCount: this.queue.length };
+    return { synced, resolvedIds, failedCount: this.queue.length };
   }
 }
 

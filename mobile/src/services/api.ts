@@ -3,6 +3,7 @@ import { getAccessToken } from "./auth";
 import { BackendCapabilitiesSnapshot, sosDiagnostics } from "./sos-diagnostics";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 25000;
+export const SOS_CREATE_TIMEOUT_MS = 8000;
 
 export interface ApiResult<T> {
   ok: boolean;
@@ -189,18 +190,25 @@ export interface IncidentResponse {
   } | null;
 }
 
-export async function createIncidentAPI(payload: CreateIncidentPayload): Promise<IncidentResponse | null> {
+export async function createIncidentAPI(
+  payload: CreateIncidentPayload,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+): Promise<IncidentResponse | null> {
   try {
     const authHeader = await getAuthHeader();
-    const res = await fetchWithTimeout(`${API_BASE_URL}/incidents`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Idempotency-Key": payload.client_event_id,
-        ...authHeader
+    const res = await fetchWithTimeout(
+      `${API_BASE_URL}/incidents`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": payload.client_event_id,
+          ...authHeader,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload)
-    });
+      timeoutMs
+    );
 
     if (!res.ok) return null;
     return await res.json();

@@ -58,7 +58,7 @@ export default function IncidentScreen() {
   };
 
   const latest = incidents.find((i) => i.status !== "resolved") || incidents[0];
-  const latestLocal = outbox[0];
+  const latestLocal = outbox.find((i) => i.kind !== "resolve_incident");
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -79,7 +79,10 @@ export default function IncidentScreen() {
           {outbox.map((item) => (
             <View key={item.id} style={styles.outboxItem}>
               <Text style={styles.outboxItemTitle}>
-                {item.payload.trigger.toUpperCase()} • {item.status} (retries: {item.retry_count})
+                {item.kind === "resolve_incident"
+                  ? "MARK SAFE (RESOLVE)"
+                  : (item.payload?.trigger || "sos").toUpperCase()}{" "}
+                • {item.status} (retries: {item.retry_count})
               </Text>
               <Text style={styles.outboxItemMeta}>
                 Queued {new Date(item.queued_at).toLocaleString()}

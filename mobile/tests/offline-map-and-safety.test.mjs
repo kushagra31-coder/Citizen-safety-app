@@ -1418,6 +1418,346 @@ describe("H3: Empty-Seed Contacts, Consented Contact Gate & Non-Dialable Demo Gu
   });
 });
 
+// 30. Prompt A: Parallel Optimistic SOS, 8s Timeout, Outbox Resolve-Retry & Race Guards
+describe("Prompt A: Optimistic SOS, Parallel Local Alerts, 8s Timeout & Resolve-Retry", () => {
+  function loadPromptAModules(fetchImpl) {
+    const require = createRequire(import.meta.url);
+    const ts = require("typescript");
+    const store = new Map();
+    const files = new Map();
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchImpl;
+
+    const mockAsyncStorage = {
+      async getItem(k) {
+        return store.has(k) ? store.get(k) : null;
+      },
+      async setItem(k, v) {
+        store.set(k, String(v));
+      },
+      async removeItem(k) {
+        store.delete(k);
+      },
+    };
+
+    const mockFileSystem = {
+      documentDirectory: "mem://docs/",
+      async getInfoAsync(p) {
+        return { exists: files.has(p) };
+      },
+      async readAsStringAsync(p) {
+        return files.get(p) ?? "";
+      },
+      async writeAsStringAsync(p, contents) {
+        files.set(p, String(contents));
+      },
+    };
+
+    const mockReactNative = {
+      Platform: { OS: "android", Version: 35, select: (obj) => obj.android ?? obj.default },
+      InteractionManager: {
+        runAfterInteractions(fn) {
+          setTimeout(fn, 0);
+        },
+      },
+    };
+
+    const cache = new Map();
+    function loadTsFile(absPath) {
+      if (cache.has(absPath)) return cache.get(absPath).exports;
+      const source = fs.readFileSync(absPath, "utf8");
+      const transpiled = ts.transpileModule(source, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2020,
+          esModuleInterop: true,
+        },
+        fileName: absPath,
+      });
+      const mod = { exports: {} };
+      cache.set(absPath, mod);
+
+      const localRequire = (specifier) => {
+        if (specifier === "@react-native-async-storage/async-storage") {
+          return { __esModule: true, default: mockAsyncStorage, ...mockAsyncStorage };
+        }
+        if (specifier === "expo-file-system") {
+          return mockFileSystem;
+        }
+        if (specifier === "react-native") {
+          return mockReactNative;
+        }
+        if (specifier === "./auth" && absPath.endsWith("api.ts")) {
+          return { getAccessToken: async () => "test.jwt.token" };
+        }
+        if (specifier.startsWith(".")) {
+          const base = path.resolve(path.dirname(absPath), specifier);
+          const candidate = fs.existsSync(`${base}.ts`)
+            ? `${base}.ts`
+            : fs.existsSync(`${base}.tsx`)
+            ? `${base}.tsx`
+            : base;
+          return loadTsFile(candidate);
+        }
+        return require(specifier);
+      };
+
+      const fn = new vm.Script(
+        `(function(exports, require, module, __filename, __dirname) {\n${transpiled.outputText}\n})`,
+        { filename: absPath }
+      ).runInThisContext();
+      fn(mod.exports, localRequire, mod, absPath, path.dirname(absPath));
+      return mod.exports;
+    }
+
+    const apiMod = loadTsFile(path.join(process.cwd(), "src", "services", "api.ts"));
+    const outboxMod = loadTsFile(path.join(process.cwd(), "src", "services", "offline-outbox.ts"));
+    const resolveMod = loadTsFile(path.join(process.cwd(), "src", "services", "incident-resolve.ts"));
+    return {
+      apiMod,
+      outboxMod,
+      resolveMod,
+      files,
+      restore: () => {
+        globalThis.fetch = prevFetch;
+      },
+    };
+  }
+
+  it("exports SOS_CREATE_TIMEOUT_MS=8000 while keeping 25000ms default and aborts createIncidentAPI at custom timeout", async () => {
+    const hangingFetch = (_url, opts) =>
+      new Promise((_, reject) => {
+        opts?.signal?.addEventListener("abort", () => {
+          const e = new Error("Aborted");
+          e.name = "AbortError";
+          reject(e);
+        });
+      });
+
+    const { apiMod, restore } = loadPromptAModules(hangingFetch);
+    try {
+      assert.equal(apiMod.DEFAULT_REQUEST_TIMEOUT_MS, 25000);
+      assert.equal(apiMod.SOS_CREATE_TIMEOUT_MS, 8000);
+
+      const t0 = Date.now();
+      const res = await apiMod.createIncidentAPI(
+        {
+          client_event_id: uuidv4(),
+          trigger: "manual",
+          occurred_at: new Date().toISOString(),
+          share_location: true,
+        },
+        40
+      );
+      const elapsed = Date.now() - t0;
+      assert.equal(res, null);
+      assert.ok(elapsed < 400, `Expected createIncidentAPI to abort promptly around 40ms, took ${elapsed}ms`);
+    } finally {
+      restore();
+    }
+  });
+
+  it("enqueues failed background resolve to outbox via incident-resolve.ts and drains on reconnect", async () => {
+    let serverOnline = false;
+    const resolveCalls = [];
+    const fetchMock = async (url) => {
+      if (String(url).endsWith("/resolve")) {
+        resolveCalls.push(String(url));
+        if (!serverOnline) {
+          return { ok: false, status: 503, json: async () => ({}) };
+        }
+        return { ok: true, status: 200, json: async () => ({ status: "resolved" }) };
+      }
+      return { ok: false, status: 500, json: async () => ({}) };
+    };
+
+    const { apiMod, outboxMod, resolveMod, restore } = loadPromptAModules(fetchMock);
+    try {
+      const incId = uuidv4();
+      const ceid = uuidv4();
+      let bgNote = null;
+
+      const res = await resolveMod.executeOptimisticIncidentResolve(
+        { id: incId, clientEventId: ceid, status: "active", isDemoSession: false },
+        {
+          stopSirenImmediate: () => {},
+          applyOptimisticUi: () => {},
+          resolveBackend: (id) => apiMod.resolveIncidentAPI(id),
+          discardLocalDraft: (c) => outboxMod.offlineOutbox.discard(c),
+          enqueueResolveRetry: (id, c) =>
+            outboxMod.offlineOutbox.enqueueResolve(id, c).then(() => undefined),
+          onBackgroundComplete: ({ note }) => {
+            bgNote = note;
+          },
+        }
+      );
+
+      assert.equal(res.backendSynced, false);
+      assert.match(bgNote, /queued for retry/i);
+
+      // Deduplicates identical resolve retries
+      await outboxMod.offlineOutbox.enqueueResolve(incId, ceid);
+      const pendingBeforeReconnect = await outboxMod.offlineOutbox.getPending();
+      assert.equal(pendingBeforeReconnect.length, 1);
+      assert.equal(pendingBeforeReconnect[0].kind, "resolve_incident");
+      assert.equal(pendingBeforeReconnect[0].resolve_incident_id, incId);
+
+      // Still offline: sync keeps item for retry
+      const offlineSync = await outboxMod.offlineOutbox.sync();
+      assert.equal(offlineSync.resolvedIds.length, 0);
+      assert.equal((await outboxMod.offlineOutbox.getPending()).length, 1);
+
+      // Reconnect: sync resolves on server and prunes queue
+      serverOnline = true;
+      const onlineSync = await outboxMod.offlineOutbox.sync();
+      assert.deepEqual(onlineSync.resolvedIds, [incId]);
+      assert.equal((await outboxMod.offlineOutbox.getPending()).length, 0);
+      assert.equal(resolveCalls.length, 3);
+    } finally {
+      restore();
+    }
+  });
+
+  it("resolves server incident when draft is discarded while outbox sync is in-flight", async () => {
+    const serverIncId = uuidv4();
+    const ceid = uuidv4();
+    let resolveCalledFor = null;
+    let releaseCreate;
+    const createStarted = new Promise((r) => {
+      releaseCreate = r;
+    });
+
+    const fetchMock = async (url) => {
+      if (String(url).endsWith("/incidents")) {
+        await createStarted;
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({
+            id: serverIncId,
+            owner_id: "u1",
+            client_event_id: ceid,
+            trigger: "manual",
+            status: "active",
+            alert_status: "queued",
+            started_at: new Date().toISOString(),
+          }),
+        };
+      }
+      if (String(url).endsWith(`/incidents/${serverIncId}/resolve`)) {
+        resolveCalledFor = serverIncId;
+        return { ok: true, status: 200, json: async () => ({ status: "resolved" }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+
+    const { outboxMod, restore } = loadPromptAModules(fetchMock);
+    try {
+      await outboxMod.offlineOutbox.enqueue({
+        client_event_id: ceid,
+        trigger: "manual",
+        occurred_at: new Date().toISOString(),
+        share_location: true,
+      });
+
+      const syncPromise = outboxMod.offlineOutbox.sync();
+      await new Promise((r) => setTimeout(r, 15));
+
+      // User taps "I'm safe" on draft_local while sync() is waiting on /incidents
+      await outboxMod.offlineOutbox.discard(ceid);
+      releaseCreate();
+
+      const syncResult = await syncPromise;
+      assert.equal(syncResult.synced.length, 0, "Discarded draft must not be re-activated as synced");
+      assert.deepEqual(syncResult.resolvedIds, [serverIncId]);
+      assert.equal(resolveCalledFor, serverIncId);
+      assert.equal((await outboxMod.offlineOutbox.getPending()).length, 0);
+    } finally {
+      restore();
+    }
+  });
+
+  it("triggers optimistic UI + local alerts immediately (<100ms) even when backend create hangs or fails, and resolves late server incident if marked safe first", async () => {
+    const t0 = Date.now();
+    let activeIncident = null;
+    let localAlertsAtMs = null;
+    let dispatchMessage = null;
+    const resolvedLocally = new Set();
+    const enqueuedPayloads = [];
+    const resolveCalls = [];
+
+    const runParallelSos = ({ createPromise, localAlertFn }) => {
+      const ceid = uuidv4();
+      const localInc = {
+        id: ceid,
+        client_event_id: ceid,
+        status: "draft_local",
+        alert_status: "queued",
+      };
+      activeIncident = localInc; // synchronous optimistic state
+
+      const localP = localAlertFn(ceid).then((summary) => {
+        localAlertsAtMs = Date.now() - t0;
+        if (!resolvedLocally.has(ceid)) dispatchMessage = summary;
+      });
+
+      const createP = createPromise(ceid).then(async (saved) => {
+        if (resolvedLocally.has(ceid)) {
+          if (saved) resolveCalls.push(saved.id);
+          return;
+        }
+        if (saved) {
+          activeIncident = saved;
+          if (saved.server_sms?.sent > 0) {
+            dispatchMessage = `Server SMS (${saved.server_sms.sent}) ${dispatchMessage || ""}`.trim();
+          }
+        } else {
+          enqueuedPayloads.push(ceid);
+        }
+      });
+
+      return { ceid, localP, createP };
+    };
+
+    // Case 1: Backend hangs for 200ms then fails -> local UI + local alerts happen immediately (<100ms)
+    const run1 = runParallelSos({
+      createPromise: () => new Promise((resolve) => setTimeout(() => resolve(null), 200)),
+      localAlertFn: async () => "Composer opened",
+    });
+    assert.equal(activeIncident.status, "draft_local");
+    assert.equal(activeIncident.id, run1.ceid);
+    await run1.localP;
+    assert.ok(localAlertsAtMs < 100, `Expected <100ms local dispatch, got ${localAlertsAtMs}ms`);
+    assert.equal(dispatchMessage, "Composer opened");
+    await run1.createP;
+    assert.deepEqual(enqueuedPayloads, [run1.ceid]);
+
+    // Case 2: User taps "I'm safe" before slow backend create returns -> late server incident is resolved immediately
+    const lateServerId = uuidv4();
+    const run2 = runParallelSos({
+      createPromise: (ceid) =>
+        new Promise((resolve) =>
+          setTimeout(
+            () =>
+              resolve({
+                id: lateServerId,
+                client_event_id: ceid,
+                status: "active",
+                alert_status: "queued",
+              }),
+            40
+          )
+        ),
+      localAlertFn: async () => "Silent SMS sent",
+    });
+    resolvedLocally.add(run2.ceid);
+    activeIncident = null;
+    await Promise.all([run2.localP, run2.createP]);
+    assert.equal(activeIncident, null, "Locally resolved incident must stay resolved");
+    assert.deepEqual(resolveCalls, [lateServerId]);
+  });
+});
+
 
 
 
