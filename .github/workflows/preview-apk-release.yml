@@ -1,0 +1,105 @@
+name: Publish Preview APK (Rolling Latest Release)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/preview-apk-release.yml"
+      - "mobile/android/**"
+      - "mobile/app.json"
+      - "mobile/eas.json"
+      - "mobile/package.json"
+      - "mobile/package-lock.json"
+  workflow_dispatch:
+    inputs:
+      rebuild_apk:
+        description: "Build a fresh EAS preview APK instead of reusing the latest finished build"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: preview-apk-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish rolling preview APK release
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: mobile/package-lock.json
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: 27.2.0
+          packager: npm
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: npm ci
+      - name: Decide build mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REBUILD_INPUT: ${{ inputs.rebuild_apk }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REBUILD_INPUT" != "true" ]; then
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only HEAD~1 HEAD 2>/dev/null | grep -qv '^\.github/workflows/preview-apk-release\.yml$'; then
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build fresh preview APK (EAS)
+        if: steps.mode.outputs.rebuild == 'true'
+        run: eas build --platform android --profile preview --non-interactive --wait --json > /tmp/eas-build.json
+      - name: Fetch latest finished preview APK (EAS)
+        if: steps.mode.outputs.rebuild != 'true'
+        run: |
+          eas build:list --platform android --status finished --limit 20 --json > /tmp/eas-builds.json
+          node -e '
+            const fs = require("fs");
+            const builds = JSON.parse(fs.readFileSync("/tmp/eas-builds.json", "utf8"));
+            const list = Array.isArray(builds) ? builds : [builds];
+            const apk = list.find(b => b && b.artifacts && b.artifacts.buildUrl && String(b.artifacts.buildUrl).includes(".apk") && (b.buildProfile === "preview" || !b.buildProfile));
+            if (!apk) { console.error("No finished preview APK build found"); process.exit(1); }
+            fs.writeFileSync("/tmp/eas-build.json", JSON.stringify([apk]));
+          '
+      - name: Download, verify and checksum APK
+        run: |
+          node -e '
+            const fs = require("fs");
+            const data = JSON.parse(fs.readFileSync("/tmp/eas-build.json", "utf8"));
+            const build = Array.isArray(data) ? data[0] : data;
+            fs.writeFileSync("/tmp/apk-url.txt", build.artifacts.buildUrl);
+            fs.writeFileSync("/tmp/build-id.txt", String(build.id || "unknown"));
+            fs.writeFileSync("/tmp/runtime-version.txt", String(build.runtimeVersion || "unknown"));
+          '
+          curl -fL --retry 3 -o /tmp/citizen-safety-preview.apk "$(cat /tmp/apk-url.txt)"
+          unzip -tq /tmp/citizen-safety-preview.apk > /dev/null
+          cd /tmp && sha256sum citizen-safety-preview.apk > citizen-safety-preview.apk.sha256
+      - name: Publish rolling preview-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Rolling preview APK for Citizen Safety (SHEild-AI)."
+            echo ""
+            echo "- EAS Build ID: $(cat /tmp/build-id.txt)"
+            echo "- Runtime version: $(cat /tmp/runtime-version.txt)"
+            echo "- Source commit: ${{ github.sha }}"
+            echo "- SHA-256: $(cut -d' ' -f1 /tmp/citizen-safety-preview.apk.sha256)"
+          } > /tmp/release-notes.md
+          if gh release view preview-latest --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            gh release upload preview-latest /tmp/citizen-safety-preview.apk /tmp/citizen-safety-preview.apk.sha256 --repo "${{ github.repository }}" --clobber
+            gh release edit preview-latest --repo "${{ github.repository }}" --title "Citizen Safety Preview APK (rolling latest)" --notes-file /tmp/release-notes.md --latest
+          else
+            gh release create preview-latest /tmp/citizen-safety-preview.apk /tmp/citizen-safety-preview.apk.sha256 --repo "${{ github.repository }}" --title "Citizen Safety Preview APK (rolling latest)" --notes-file /tmp/release-notes.md --latest
+          fi
